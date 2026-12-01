@@ -33,6 +33,7 @@ from rerunner.integrity import (
 from rerunner.mcp_server import serve_stdio
 from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
+    compare_cost_regression,
     export_cost_html_report,
     export_trace_html_report,
     generate_savings_markdown,
@@ -895,6 +896,27 @@ def cost(
     table.add_row("Latency Saved", f"~{latency_sec:.1f}s", "Accelerates CI test suites")
 
     console.print(table)
+
+
+@app.command()
+def cost_regression(
+    baseline: Path = typer.Argument(..., help="Directory of trusted baseline cassettes."),
+    candidate: Path = typer.Argument(..., help="Directory of candidate cassettes."),
+    tolerance_pct: float = typer.Option(15.0, help="Maximum allowed increase, in percent."),
+) -> None:
+    """Compare recorded token usage and estimated costs across matched scenarios."""
+    try:
+        report, regression = compare_cost_regression(baseline, candidate, tolerance_pct)
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as file:
+                file.write("\n" + report + "\n")
+    except (ValueError, OSError, OverflowError) as exc:
+        typer.echo(f"Cost regression comparison unavailable: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(report)
+    if regression:
+        raise typer.Exit(1)
 
 
 @app.command()

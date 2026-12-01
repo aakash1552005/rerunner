@@ -19,6 +19,14 @@ inputs:
     description: 'Post token savings, avoided API cost, and latency metrics to GitHub Step Summary'
     required: false
     default: 'true'
+  cost-baseline-dir:
+    description: 'Optional trusted baseline cassette directory; enables the cost regression gate'
+    required: false
+    default: ''
+  cost-tolerance-pct:
+    description: 'Maximum allowed increase in average recorded tokens or estimated USD cost'
+    required: false
+    default: '15'
   post-pr-comment:
     description: 'Post or update a sticky PR comment with Rerunner replay savings on pull_request events'
     required: false
@@ -31,6 +39,16 @@ inputs:
 runs:
   using: 'composite'
   steps:
+    - name: Check Recorded Cost Regression
+      if: inputs.cost-baseline-dir != ''
+      shell: bash
+      env:
+        BASELINE_DIR: ${{ inputs.cost-baseline-dir }}
+        CANDIDATE_DIR: ${{ inputs.cassette-dir }}
+        COST_TOLERANCE_PCT: ${{ inputs.cost-tolerance-pct }}
+      run: |
+        python -m rerunner.cli cost-regression --tolerance-pct="$COST_TOLERANCE_PCT" -- "$BASELINE_DIR" "$CANDIDATE_DIR"
+
     - name: Cache Rerunner Cassettes
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

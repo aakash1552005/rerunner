@@ -3,9 +3,22 @@
 from __future__ import annotations
 
 import html
+import json
+import math
+import os
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
+
+from rerunner.cassette import Cassette
+from rerunner.cassette_ops import (
+    CASSETTE_EXTENSIONS,
+    estimate_entry_cost_usd,
+    extract_detailed_tokens_from_body,
+    extract_model_from_bodies,
+)
+from rerunner.config import config_pricing
 
 
 def generate_cost_html_report(
@@ -555,3 +568,180 @@ def export_trace_html_report(cassette_path: Path | str, output_path: Path | str)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(generate_trace_html_report(cassette_path), encoding="utf-8")
     return out
+
+
+def _cost_cases(directory: Path) -> dict[str, Path]:
+    """Identify cases by relative cassette path, not by the number of HTTP calls."""
+    if not directory.is_dir():
+        raise ValueError(f"Expected a cassette directory: {str(directory)!r}")
+    cases = {}
+
+    def on_error(error: OSError) -> None:
+        raise error
+
+    for root, dirs, files in os.walk(directory, onerror=on_error):
+        for name in dirs + files:
+            if (Path(root) / name).is_symlink():
+                raise ValueError("Symlinks are not supported in cost regression directories")
+        for name in files:
+            if name.lower().endswith(CASSETTE_EXTENSIONS):
+                path = Path(root) / name
+                if not path.is_file():
+                    raise ValueError("Expected a regular cassette file")
+                cases[path.relative_to(directory).as_posix()] = path
+    if not cases:
+        raise ValueError("No cassettes found for cost regression")
+    return cases
+
+
+def _measured_usage(body: str) -> dict[str, int]:
+    """Reject missing or malformed usage instead of treating it as zero."""
+    data = json.loads(body)
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        raise ValueError("Missing recorded usage")
+
+    groups = (
+        ("prompt_tokens", "input_tokens"),
+        ("completion_tokens", "output_tokens"),
+        ("cache_creation_input_tokens", "cache_creation_tokens"),
+        ("cache_read_input_tokens", "cache_read_tokens"),
+        ("total_tokens",),
+    )
+    present = []
+    counts = []
+    for group in groups:
+        values = [usage[key] for key in group if key in usage]
+        if any(type(value) is not int or value < 0 for value in values):
+            raise ValueError("Invalid recorded token count")
+        if len(set(values)) > 1:
+            raise ValueError("Conflicting recorded token counts")
+        present.append(bool(values))
+        counts.append(values[0] if values else 0)
+    prompt, completion, _, _, total = present
+    if not (prompt and completion):
+        raise ValueError("Cost comparison requires recorded input and output token counts")
+
+    tokens = extract_detailed_tokens_from_body(body)
+    expected_total = counts[4] if total else sum(counts[:4])
+    if tokens["total"] != expected_total:
+        raise ValueError("Recorded token total could not be extracted")
+    if tokens["total"] != sum(counts[:4]):
+        raise ValueError("Inconsistent recorded token total")
+    return tokens
+
+
+def _case_cost(path: Path, pricing: dict[str, tuple[float, float]]) -> tuple[int, float]:
+    tokens = 0
+    costs: list[float] = []
+    try:
+        cassette = Cassette.load(path, verify_integrity=True)
+        for entry in cassette.entries:
+            if entry.entry_type != "http":
+                continue
+            if (
+                entry.response is None
+                or entry.response.is_base64
+                or not 200 <= entry.response.status_code < 300
+            ):
+                raise ValueError("Missing or unsuccessful HTTP response")
+            usage = _measured_usage(entry.response.body)
+            model = extract_model_from_bodies(
+                entry.request.body if entry.request else "", entry.response.body
+            )
+            cost = estimate_entry_cost_usd(
+                usage["prompt"],
+                usage["completion"],
+                usage["total"],
+                model=model,
+                cache_creation_input_tokens=usage["cache_creation_input_tokens"],
+                cache_read_input_tokens=usage["cache_read_input_tokens"],
+                custom_pricing=pricing,
+            )
+            if not math.isfinite(cost) or cost < 0:
+                raise ValueError("Invalid estimated cost")
+            tokens += usage["total"]
+            costs.append(cost)
+        if not costs:
+            raise ValueError("No measured HTTP calls")
+        return tokens, math.fsum(costs)
+    except Exception as exc:
+        # Do not expose recorded payloads in CI diagnostics.
+        raise ValueError(
+            f"Cannot compare cassette {path.name!r}: incomplete or invalid data"
+        ) from exc
+
+
+def _regression_row(
+    name: str, baseline: int | float, candidate: int | float, count: int, tolerance_pct: float
+) -> tuple[str, bool]:
+    if baseline == 0:
+        regression = candidate > 0
+        change = "n/a (zero baseline)" if regression else "0%"
+    else:
+        delta = (candidate - baseline) / baseline
+        if isinstance(baseline, int) and isinstance(candidate, int):
+            regression = (
+                Fraction(candidate - baseline, baseline) > Fraction(str(tolerance_pct)) / 100
+            )
+        else:
+            # Cost estimates are floating-point; allow numerical noise at the boundary.
+            limit = baseline * (1 + tolerance_pct / 100)
+            regression = candidate > limit and not math.isclose(
+                candidate, limit, rel_tol=1e-12, abs_tol=0.0
+            )
+        change = f"{delta:+.6%}"
+    status = "REGRESSION" if regression else "OK"
+    return (
+        f"| {name} | {baseline / count:.8g} | {candidate / count:.8g} | {change} | {status} |",
+        regression,
+    )
+
+
+def compare_cost_regression(
+    baseline: Path, candidate: Path, tolerance_pct: float
+) -> tuple[str, bool]:
+    """Compare mean usage per matched cassette with one shared pricing configuration.
+
+    Missing, invalid or incomparable measurements raise ValueError or OSError. Costs are
+    estimates using the same rates for both sets, not invoices or replay costs.
+    """
+    if not math.isfinite(tolerance_pct) or tolerance_pct < 0:
+        raise ValueError("Cost tolerance must be finite and non-negative")
+    baseline, candidate = baseline.resolve(), candidate.resolve()
+    if baseline == candidate or baseline in candidate.parents or candidate in baseline.parents:
+        raise ValueError("Baseline and candidate must be separate, non-overlapping directories")
+    before, after = _cost_cases(baseline), _cost_cases(candidate)
+    if before.keys() != after.keys():
+        raise ValueError("Baseline and candidate must contain identical relative cassette paths")
+
+    pricing = config_pricing()
+    if any(not math.isfinite(rate) or rate < 0 for rates in pricing.values() for rate in rates):
+        raise ValueError("Invalid pricing configuration")
+    count = len(before)
+    left = [_case_cost(before[name], pricing) for name in sorted(before)]
+    right = [_case_cost(after[name], pricing) for name in sorted(after)]
+    token_row, token_regression = _regression_row(
+        "Recorded tokens", sum(t for t, _ in left), sum(t for t, _ in right), count, tolerance_pct
+    )
+    cost_row, cost_regression = _regression_row(
+        "Estimated USD",
+        math.fsum(c for _, c in left),
+        math.fsum(c for _, c in right),
+        count,
+        tolerance_pct,
+    )
+    report = "\n".join(
+        [
+            "### Rerunner cost regression",
+            "",
+            f"Matched cassettes: {count}; maximum allowed increase: {tolerance_pct:g}%.",
+            "Mean per cassette, with shared pricing; USD values are estimates.",
+            "",
+            "| Metric | Baseline | Candidate | Change | Result |",
+            "| --- | ---: | ---: | ---: | --- |",
+            token_row,
+            cost_row,
+        ]
+    )
+    return report, token_regression or cost_regression
