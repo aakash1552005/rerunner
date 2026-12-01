@@ -6,6 +6,7 @@ import html
 import json
 import math
 import os
+import tomllib
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -18,7 +19,7 @@ from rerunner.cassette_ops import (
     extract_detailed_tokens_from_body,
     extract_model_from_bodies,
 )
-from rerunner.config import config_pricing
+from rerunner.config import find_pyproject
 
 
 def generate_cost_html_report(
@@ -601,6 +602,20 @@ def _measured_usage(body: str) -> dict[str, int]:
     if not isinstance(usage, dict):
         raise ValueError("Missing recorded usage")
 
+    # Nested cache hits are included in the input total, unlike the separately
+    # reported cache counts understood by the inherited estimator. Do not silently
+    # charge those hits at the full input rate or invent a provider discount.
+    for field in ("prompt_tokens_details", "input_tokens_details"):
+        if field not in usage:
+            continue
+        details = usage[field]
+        if not isinstance(details, dict):
+            raise ValueError("Invalid recorded input token details")
+        if "cached_tokens" in details:
+            cached = details["cached_tokens"]
+            if type(cached) is not int or cached != 0:
+                raise ValueError("Unsupported or invalid nested cached token usage")
+
     groups = (
         ("prompt_tokens", "input_tokens"),
         ("completion_tokens", "output_tokens"),
@@ -698,6 +713,60 @@ def _regression_row(
     )
 
 
+def _strict_pricing_rate(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("Invalid pricing configuration: rates must be numeric")
+    try:
+        rate = float(value)
+    except OverflowError as exc:
+        raise ValueError("Invalid pricing configuration: rate out of range") from exc
+    if not math.isfinite(rate) or rate < 0:
+        raise ValueError("Invalid pricing configuration: rates must be finite and non-negative")
+    return rate
+
+
+def _strict_pricing_field(table: dict[str, Any], aliases: tuple[str, ...]) -> float:
+    rates = [_strict_pricing_rate(table[key]) for key in aliases if key in table]
+    if not rates or any(rate != rates[0] for rate in rates):
+        raise ValueError("Invalid pricing configuration: missing or conflicting rate")
+    return rates[0]
+
+
+def _regression_pricing() -> dict[str, tuple[float, float]]:
+    """Read explicit rates without the legacy parser's coercion or silent fallbacks."""
+    path = find_pyproject()
+    if path is None:
+        return {}
+    try:
+        with path.open("rb") as stream:
+            table = tomllib.load(stream)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Invalid pricing configuration: cannot read pyproject.toml") from exc
+
+    for key in ("tool", "rerunner", "pricing"):
+        if key not in table:
+            return {}
+        table = table[key]
+        if not isinstance(table, dict):
+            raise ValueError("Invalid pricing configuration: expected a table")
+
+    rates: dict[str, tuple[float, float]] = {}
+    for model, value in table.items():
+        name = model.strip().lower()
+        if not name or name in rates:
+            raise ValueError("Invalid pricing configuration: empty or duplicate model")
+        if isinstance(value, list) and len(value) == 2:
+            rates[name] = (_strict_pricing_rate(value[0]), _strict_pricing_rate(value[1]))
+        elif isinstance(value, dict):
+            rates[name] = (
+                _strict_pricing_field(value, ("input", "input_usd_per_1m", "input_tokens")),
+                _strict_pricing_field(value, ("output", "output_usd_per_1m", "output_tokens")),
+            )
+        else:
+            raise ValueError("Invalid pricing configuration: expected two rates or a rate table")
+    return rates
+
+
 def compare_cost_regression(
     baseline: Path, candidate: Path, tolerance_pct: float
 ) -> tuple[str, bool]:
@@ -715,9 +784,7 @@ def compare_cost_regression(
     if before.keys() != after.keys():
         raise ValueError("Baseline and candidate must contain identical relative cassette paths")
 
-    pricing = config_pricing()
-    if any(not math.isfinite(rate) or rate < 0 for rates in pricing.values() for rate in rates):
-        raise ValueError("Invalid pricing configuration")
+    pricing = _regression_pricing()
     count = len(before)
     left = [_case_cost(before[name], pricing) for name in sorted(before)]
     right = [_case_cost(after[name], pricing) for name in sorted(after)]

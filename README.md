@@ -435,6 +435,13 @@ token counts with consistent totals (including separately reported cache tokens)
 Total-only usage, mixed non-model HTTP traffic, unsupported streaming usage formats,
 corrupt or missing cassettes make the comparison unavailable rather than treating
 missing data as zero or using blended rates for incomplete usage.
+Nonzero nested cache hits (`prompt_tokens_details.cached_tokens` or
+`input_tokens_details.cached_tokens`) are rejected: the existing estimator
+does not price these included input tokens correctly. Explicit zero nested hits
+are accepted. Custom pricing must specify both numeric, finite, non-negative
+rates; incomplete, invalid or conflicting entries fail the gate instead of
+silently falling back. This stricter validation applies only to cost regression,
+not to the existing savings reports.
 No model requests are made. USD values are estimates (including reference-rate
 fallbacks), not actual billed costs or offline replay costs.
 

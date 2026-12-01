@@ -233,3 +233,97 @@ def test_invalid_ci_summary_path_fails(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "missing-dir" / "summary.md"))
     result = CliRunner().invoke(app, ["cost-regression", str(base), str(current)])
     assert result.exit_code == 2, result.output
+
+
+@pytest.mark.parametrize("detail", ["prompt_tokens_details", "input_tokens_details"])
+@pytest.mark.parametrize("cached", [800, -1, True, 1.5, "800", None])
+def test_nested_cache_unsupported_or_invalid_fails_closed(
+    tmp_path: Path, detail: str, cached: object
+) -> None:
+    base, current = tmp_path / "baseline", tmp_path / "candidate"
+    before: dict[str, object] = {
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+    }
+    after: dict[str, object] = {
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 100,
+            "total_tokens": 1100,
+            detail: {"cached_tokens": cached},
+        }
+    }
+    write_case(base / "case.jsonl", [before])
+    write_case(current / "case.jsonl", [after])
+    result = CliRunner().invoke(app, ["cost-regression", str(base), str(current)])
+    assert result.exit_code == 2, result.output
+
+
+@pytest.mark.parametrize("detail", ["prompt_tokens_details", "input_tokens_details"])
+def test_explicit_zero_nested_cache_is_supported(tmp_path: Path, detail: str) -> None:
+    base, current = tmp_path / "baseline", tmp_path / "candidate"
+    before: dict[str, object] = {
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+    }
+    after: dict[str, object] = {
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 100,
+            "total_tokens": 1100,
+            detail: {"cached_tokens": 0},
+        }
+    }
+    write_case(base / "case.jsonl", [before])
+    write_case(current / "case.jsonl", [after])
+    assert not compare_cost_regression(base, current, 0)[1]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[tool.rerunner.pricing]\n"gpt-4o" = ["bad", 10]\n',
+        '[tool.rerunner.pricing."gpt-4o"]\ninput = 2.5\n',
+        '[tool.rerunner.pricing."gpt-4o"]\noutput = 10\n',
+        '[tool.rerunner.pricing]\n"gpt-4o" = [true, 10]\n',
+        '[tool.rerunner.pricing]\n"gpt-4o" = [1, 2, 3]\n',
+        '[tool.rerunner.pricing]\n"gpt-4o" = [nan, 10]\n',
+        '[tool.rerunner.pricing]\n"gpt-4o" = [inf, 10]\n',
+        '[tool.rerunner.pricing]\n"gpt-4o" = [-1, 10]\n',
+        '[tool.rerunner.pricing."gpt-4o"]\ninput = 0\ninput_usd_per_1m = 2.5\noutput = 10\n',
+        '[tool.rerunner.pricing]\n"gpt-4o" = [1, 2]\n" GPT-4O " = [3, 4]\n',
+        '[tool.rerunner]\npricing = "invalid"\n',
+        "[tool.rerunner.pricing\n",
+    ],
+)
+def test_invalid_raw_pricing_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text(config, encoding="utf-8")
+    base, current = tmp_path / "baseline", tmp_path / "candidate"
+    write_case(base / "case.jsonl", [usage(100)])
+    write_case(current / "case.jsonl", [usage(100)])
+    result = CliRunner().invoke(app, ["cost-regression", str(base), str(current)])
+    assert result.exit_code == 2, result.output
+    assert "pricing configuration" in result.output
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[tool.rerunner.pricing]\n"gpt-4o" = [0, 0]\n',
+        '[tool.rerunner.pricing."gpt-4o"]\ninput = 0\noutput = 0\n',
+        '[tool.rerunner.pricing."gpt-4o"]\ninput_usd_per_1m = 0\noutput_usd_per_1m = 0\n',
+        '[tool.rerunner.pricing."gpt-4o"]\ninput_tokens = 0\noutput_tokens = 0\n',
+    ],
+)
+def test_explicit_zero_pricing_is_not_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text(config, encoding="utf-8")
+    base, current = tmp_path / "baseline", tmp_path / "candidate"
+    write_case(base / "case.jsonl", [usage(100)])
+    write_case(current / "case.jsonl", [usage(100)])
+    report, regression = compare_cost_regression(base, current, 0)
+    assert not regression
+    assert "| Estimated USD | 0 | 0 | 0% | OK |" in report
