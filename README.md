@@ -404,6 +404,55 @@ Add zero-latency deterministic caching and automated token savings reports to yo
     report-savings: 'true'
 ```
 
+Optionally enable a recorded cost regression gate by preparing a trusted baseline
+directory (for example, cassettes from the base commit in a separate checkout)
+and candidate cassettes before invoking the action:
+
+For example, in a pull request job after checking out the candidate and installing
+Rerunner:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    ref: ${{ github.event.pull_request.base.sha }}
+    path: .rerunner-baseline
+    persist-credentials: false
+
+- uses: aakash1552005/rerunner@main
+  with:
+    cassette-dir: 'tests/cassettes'
+    cost-baseline-dir: '.rerunner-baseline/tests/cassettes'
+    cost-tolerance-pct: '15'
+```
+
+The opt-in gate runs before cassette cache restoration. It compares mean recorded
+tokens and estimated USD per cassette, using the same current pricing configuration
+for both sets. Keep the workload and relative cassette paths identical; matching
+paths do not prove semantic equivalence, so the caller must ensure the scenarios
+are comparable. For an enforced policy, keep the baseline, comparator and pricing
+configuration trusted by the caller. All HTTP responses must have explicit, valid recorded input and output
+token counts with consistent totals (including separately reported cache tokens).
+Total-only usage, mixed non-model HTTP traffic, unsupported streaming usage formats,
+corrupt or missing cassettes make the comparison unavailable rather than treating
+missing data as zero or using blended rates for incomplete usage.
+Nonzero nested cache hits (`prompt_tokens_details.cached_tokens` or
+`input_tokens_details.cached_tokens`) are rejected: the existing estimator
+does not price these included input tokens correctly. Explicit zero nested hits
+are accepted. Custom pricing must specify both numeric, finite, non-negative
+rates; incomplete, invalid or conflicting entries fail the gate instead of
+silently falling back. This stricter validation applies only to cost regression,
+not to the existing savings reports.
+No model requests are made. USD values are estimates (including reference-rate
+fallbacks), not actual billed costs or offline replay costs.
+
+The gate writes a Markdown comparison to the GitHub step summary and exits nonzero
+if either metric increases by more than the tolerance (exact threshold is allowed;
+estimated USD comparisons allow relative floating-point noise of 1e-12 at the boundary).
+A positive value against a measured zero baseline is a regression with no defined
+percentage. Missing or invalid comparisons also fail the gate. Without the baseline
+input the original action behavior is unchanged. Run locally with
+`rerunner cost-regression .rerunner-baseline/tests/cassettes tests/cassettes --tolerance-pct 15`.
+
 Automatically renders an executive savings table directly on your GitHub Actions summary:
 
 | Metric | Offline Replay | Live API Estimate | Savings / Benefit |
