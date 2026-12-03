@@ -108,7 +108,8 @@ jobs:
           tools_resp = json.loads(lines[1])
           assert init_resp["result"]["serverInfo"]["name"] == "rerunner"
           tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-          assert len(tool_names) == 8, f"Unexpected tools: {tool_names}"
+          assert len(tool_names) == 9, f"Unexpected tools: {tool_names}"
+          assert {"compare_cassettes", "diff_cassettes"} <= set(tool_names)
           print("MCP stdio smoke check passed with tools:", tool_names)
           PY
 
