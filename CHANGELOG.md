@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.7](https://github.com/aakash1552005/rerunner/compare/v0.3.6...v0.3.7) (2026-12-02)
+
+
+### Features
+
+* **ci:** detect recorded cost regressions ([#180](https://github.com/aakash1552005/rerunner/issues/180)) ([806ac43](https://github.com/aakash1552005/rerunner/commit/806ac43df7d246d287ffa30b66b24192a04e30e3))
+
 ## [0.3.6](https://github.com/aakash1552005/rerunner/compare/v0.3.5...v0.3.6) (2026-11-27)
 
 
