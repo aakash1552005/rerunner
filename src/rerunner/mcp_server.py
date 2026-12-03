@@ -36,6 +36,28 @@ def get_rerunner_version() -> str:
         return "0.3.1"
 
 
+_COMPARE_CASSETTES = {
+    "description": (
+        "Compare a baseline cassette against a candidate cassette step-by-step and return "
+        "structural drift, prompt changes, tool output changes, status changes, and token deltas."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "baseline_path": {
+                "type": "string",
+                "description": "Path to the baseline cassette file.",
+            },
+            "candidate_path": {
+                "type": "string",
+                "description": "Path to the candidate cassette file.",
+            },
+        },
+        "required": ["baseline_path", "candidate_path"],
+        "additionalProperties": False,
+    },
+}
+
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "inspect_cassette",
@@ -101,28 +123,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
-    {
-        "name": "diff_cassettes",
-        "description": (
-            "Compare a baseline cassette against a candidate cassette step-by-step and return "
-            "structural drift, prompt changes, status changes, and token deltas."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "baseline_path": {
-                    "type": "string",
-                    "description": "Path to the baseline cassette file.",
-                },
-                "candidate_path": {
-                    "type": "string",
-                    "description": "Path to the candidate cassette file.",
-                },
-            },
-            "required": ["baseline_path", "candidate_path"],
-            "additionalProperties": False,
-        },
-    },
+    {"name": "compare_cassettes", **_COMPARE_CASSETTES},
+    {"name": "diff_cassettes", **_COMPARE_CASSETTES},
     {
         "name": "fork_and_replay_step",
         "description": (
@@ -348,6 +350,7 @@ def _handle_estimate_savings(args: dict[str, Any]) -> dict[str, Any]:
 TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "inspect_cassette": _handle_inspect_cassette,
     "read_cassette_step": _handle_read_cassette_step,
+    "compare_cassettes": _handle_diff_cassettes,
     "diff_cassettes": _handle_diff_cassettes,
     "fork_and_replay_step": _handle_fork_and_replay_step,
     "scaffold_pytest_regression": _handle_scaffold_pytest,
