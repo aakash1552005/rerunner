@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from rerunner import Cassette
+from rerunner import cli
 from rerunner.cli import app
 from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
 
@@ -141,3 +145,49 @@ def test_cli_diff_with_drift_and_fail_on_drift(tmp_path: Path) -> None:
     result_fail = runner.invoke(app, ["diff", str(cassette_a), str(cassette_b), "--fail-on-drift"])
     assert result_fail.exit_code == 1
     assert "Structural drift detected" in result_fail.output
+
+
+@pytest.mark.parametrize(
+    ("reverse", "label", "color"),
+    [(False, "Added in B", 32), (True, "Removed from B", 31)],
+)
+def test_cli_diff_step_colors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool, label: str, color: int
+) -> None:
+    short_path = tmp_path / "short.jsonl"
+    long_path = tmp_path / "long.jsonl"
+    common_step = CassetteEntry(step=1, entry_type="tool", side_effect_name="common")
+    short = Cassette(short_path)
+    short.append(common_step)
+    short.save()
+    long = Cassette(long_path)
+    long.append(common_step)
+    long.append(CassetteEntry(step=2, entry_type="tool", side_effect_name="extra"))
+    long.save()
+    baseline, candidate = (long_path, short_path) if reverse else (short_path, long_path)
+    args = ["diff", str(baseline), str(candidate), "--fail-on-drift"]
+
+    monkeypatch.setattr(cli, "console", Console(force_terminal=False, no_color=False, width=200))
+    redirected = runner.invoke(app, args, color=True)
+    assert redirected.exit_code == 1
+    assert label in redirected.stdout
+    assert "\x1b[" not in redirected.stdout
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(
+        cli, "console", Console(force_terminal=True, color_system="standard", width=200)
+    )
+    terminal = runner.invoke(app, args, color=True)
+    assert terminal.exit_code == redirected.exit_code
+    assert f"\x1b[{color}m{label}\x1b[0m" in terminal.stdout
+    assert f"\x1b[{color}mextra(...)" in terminal.stdout
+    assert re.sub(r"\x1b\[[0-9;]*m", "", terminal.stdout) == redirected.stdout
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(
+        cli, "console", Console(force_terminal=True, color_system="standard", width=200)
+    )
+    no_color = runner.invoke(app, args, color=True)
+    assert no_color.exit_code == redirected.exit_code
+    assert not re.search(r"\x1b\[(?:\d+;)*3[0-7]m", no_color.stdout)
+    assert re.sub(r"\x1b\[[0-9;]*m", "", no_color.stdout) == redirected.stdout

@@ -263,7 +263,7 @@ def diff(
         help="Exit with code 1 if structural drift is detected between the cassettes.",
     ),
 ) -> None:
-    """Compare two cassettes step-by-step and highlight drift in calls, prompts, and tokens."""
+    """Compare cassettes and highlight added steps in green and removed steps in red."""
     try:
         report = diff_cassettes_report(cassette_a, cassette_b)
     except Exception as exc:
@@ -284,8 +284,13 @@ def diff(
         target2 = (
             f"{step['b_target']} [{step['b_status']}]" if step["b_target"] else "[red]<Missing>[/]"
         )
+        if step["b_target"] is None:
+            target1 = f"[red]{target1}[/]"
+        drift_color = "green" if step["a_target"] is None else "red"
         drift_badge = (
-            f"[red]{', '.join(step['reasons'])}[/]" if step["drift"] else "[green]MATCH[/]"
+            f"[{drift_color}]{', '.join(step['reasons'])}[/]"
+            if step["drift"]
+            else "[green]MATCH[/]"
         )
         table.add_row(str(step["index"]), step["type"], target1, target2, drift_badge)
 

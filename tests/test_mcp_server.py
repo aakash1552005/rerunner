@@ -299,6 +299,7 @@ def test_mcp_verify_scrub_diff_fork_scaffold_and_savings(tmp_path: Path) -> None
     assert not is_err
     assert diff_res["has_drift"] is True
     assert diff_res["prompt_diffs"] == 1
+    assert diff_res["steps"][0]["reasons"] == ["Prompt modified"]
 
     fork_res, is_err = _call_tool(
         "fork_and_replay_step", {"cassette_path": str(clean_b), "step": 2}
