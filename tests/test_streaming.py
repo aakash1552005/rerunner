@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock, call
 
 import httpx
 import pytest
@@ -88,12 +89,17 @@ class AsyncSSETransport(httpx.AsyncBaseTransport):
         )
 
 
-def test_sync_stream_records_and_replays_chunks(tmp_path: Path) -> None:
+def test_sync_stream_records_and_replays_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Synchronous replay yields recorded SSE chunks without another network call."""
     cassette_path = tmp_path / "sync-stream.jsonl"
     network = SyncSSETransport()
     request_body = {"model": "test", "stream": True}
 
+    clock = Mock()
+    clock.perf_counter.side_effect = [1.0, 1.125, 1.135, 1.175]
+    monkeypatch.setattr("rerunner.transport.time", clock)
     record_transport = CassetteTransport(
         cassette_path,
         mode="record",
@@ -117,6 +123,10 @@ def test_sync_stream_records_and_replays_chunks(tmp_path: Path) -> None:
     assert recorded_response.is_streaming is True
     assert recorded_response.chunks == [chunk.decode("utf-8") for chunk in SSE_CHUNKS]
 
+    assert recorded_response.chunk_delays_ms == [125, 10, 40]
+    sleep = Mock()
+    monkeypatch.setattr("rerunner.transport.time.sleep", sleep)
+
     replay_transport = CassetteTransport(
         cassette_path,
         mode="replay",
@@ -131,8 +141,12 @@ def test_sync_stream_records_and_replays_chunks(tmp_path: Path) -> None:
             json=request_body,
         ) as response,
     ):
-        assert list(response.iter_raw()) == SSE_CHUNKS
+        chunks = response.iter_raw()
+        assert next(chunks) == SSE_CHUNKS[0]
+        sleep.assert_called_once_with(0.125)
+        assert list(chunks) == SSE_CHUNKS[1:]
 
+    assert sleep.call_args_list == [call(0.125), call(0.010), call(0.040)]
     assert network.call_count == 1
 
 
@@ -220,12 +234,16 @@ def test_openai_sdk_streams_replayed_chunks_without_network(tmp_path: Path) -> N
 @pytest.mark.asyncio
 async def test_async_stream_records_and_replays_chunks(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Asynchronous replay yields SSE chunks without another network call."""
     cassette_path = tmp_path / "async-stream.jsonl"
     network = AsyncSSETransport()
     request_body = {"model": "test", "stream": True}
 
+    clock = Mock()
+    clock.perf_counter.side_effect = [1.0, 1.125, 1.135, 1.175]
+    monkeypatch.setattr("rerunner.async_transport.time", clock)
     record_transport = AsyncCassetteTransport(
         cassette_path,
         mode="record",
@@ -251,6 +269,10 @@ async def test_async_stream_records_and_replays_chunks(
     assert recorded_response.is_streaming is True
     assert recorded_response.chunks == [chunk.decode("utf-8") for chunk in SSE_CHUNKS]
 
+    assert recorded_response.chunk_delays_ms == [125, 10, 40]
+    sleep = AsyncMock()
+    monkeypatch.setattr("rerunner.async_transport.asyncio.sleep", sleep)
+
     replay_transport = AsyncCassetteTransport(
         cassette_path,
         mode="replay",
@@ -265,9 +287,13 @@ async def test_async_stream_records_and_replays_chunks(
             json=request_body,
         ) as response,
     ):
-        replayed_chunks = [chunk async for chunk in response.aiter_raw()]
+        chunks = response.aiter_raw()
+        assert await anext(chunks) == SSE_CHUNKS[0]
+        sleep.assert_awaited_once_with(0.125)
+        replayed_chunks = [chunk async for chunk in chunks]
 
-    assert replayed_chunks == SSE_CHUNKS
+    assert replayed_chunks == SSE_CHUNKS[1:]
+    assert sleep.await_args_list == [call(0.125), call(0.010), call(0.040)]
     assert network.call_count == 1
 
 
