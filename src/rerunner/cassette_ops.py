@@ -466,18 +466,24 @@ def diff_cassettes_report(cassette_a: Path | str, cassette_b: Path | str) -> dic
                     step_drift = True
                     prompt_diffs += 1
                     drift_reasons.append("Prompt modified")
-            elif (
-                e1.entry_type in ("side_effect", "tool")
-                and e2.entry_type in ("side_effect", "tool")
-                and (
+            elif e1.entry_type in ("side_effect", "tool") and e2.entry_type in (
+                "side_effect",
+                "tool",
+            ):
+                if (
                     e1.side_effect_args != e2.side_effect_args
                     or e1.side_effect_kwargs != e2.side_effect_kwargs
-                )
-            ):
-                has_drift = True
-                step_drift = True
-                prompt_diffs += 1
-                drift_reasons.append("Tool args modified")
+                ):
+                    has_drift = step_drift = True
+                    prompt_diffs += 1
+                    drift_reasons.append("Tool args modified")
+                if (
+                    json.dumps(e1.side_effect_result, sort_keys=True)
+                    != json.dumps(e2.side_effect_result, sort_keys=True)
+                    or e1.side_effect_exception != e2.side_effect_exception
+                ):
+                    has_drift = step_drift = True
+                    drift_reasons.append("Tool output modified")
 
         steps_diff.append(
             {

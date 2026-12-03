@@ -16,7 +16,7 @@ Before modifying any existing config file (`.mcp.json`, `~/.claude.json`, `.curs
 | :--- | :--- |
 | `inspect_cassette` | Summarize entry count, entry types, tokens, and SHA-256 chain status |
 | `read_cassette_step` | Read a single recorded step (request, response, metadata) |
-| `diff_cassettes` | Compare two cassettes step-by-step to pinpoint prompt/output drift |
+| `compare_cassettes` (also `diff_cassettes`) | Compare two cassettes step-by-step to pinpoint prompt drift and changed tool results or exceptions |
 | `fork_and_replay_step` | Truncate a cassette after step `N` to replay up to `N` and re-run `N+1` live |
 | `scaffold_pytest_regression` | Generate a deterministic `pytest` regression test from a cassette |
 | `verify_cassette` | Verify SHA-256 hash chain and optional HMAC-SHA256 signature |

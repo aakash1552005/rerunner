@@ -152,7 +152,7 @@ def test_mcp_initialize_ping_and_tools_list() -> None:
     list_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
     assert list_resp is not None
     listed = list_resp["result"]["tools"]
-    assert len(listed) == 8
+    assert {"compare_cassettes", "diff_cassettes"} <= {tool["name"] for tool in listed}
     assert {t["name"] for t in listed} == {t["name"] for t in TOOL_DEFINITIONS}
 
 
@@ -186,7 +186,7 @@ def test_mcp_stdio_newline_and_content_length_framing() -> None:
     ]
     assert len(lines) == 3
     assert lines[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
-    assert lines[1]["id"] == 2 and len(lines[1]["result"]["tools"]) == 8
+    assert lines[1]["id"] == 2 and lines[1]["result"]["tools"] == TOOL_DEFINITIONS
     assert lines[2]["error"]["code"] == JSONRPC_PARSE_ERROR
 
 
@@ -233,6 +233,31 @@ def test_mcp_inspect_and_read_step(tmp_path: Path) -> None:
     )
     assert is_err
     assert "99" in missing["error"]
+
+
+@pytest.mark.parametrize("statuses", [("shipped", "delivered"), (True, 1)])
+def test_compare_cassettes_reports_tool_output_only_drift(
+    tmp_path: Path, statuses: tuple[object, object]
+) -> None:
+    paths = [tmp_path / "baseline.jsonl", tmp_path / "candidate.jsonl"]
+    for path, status in zip(paths, statuses, strict=True):
+        cassette = Cassette(path)
+        cassette.append_entry(
+            CassetteEntry(
+                step=1,
+                entry_type="tool",
+                side_effect_name="lookup",
+                side_effect_args=["42"],
+                side_effect_result={"status": status},
+            )
+        )
+        cassette.save()
+    args = {"baseline_path": str(paths[0]), "candidate_path": str(paths[1])}
+    report, failed = _call_tool("compare_cassettes", args)
+    assert not failed
+    assert report["has_drift"] and report["prompt_diffs"] == 0
+    assert report["steps"][0]["reasons"] == ["Tool output modified"]
+    assert _call_tool("diff_cassettes", args) == (report, False)
 
 
 def test_mcp_verify_scrub_diff_fork_scaffold_and_savings(tmp_path: Path) -> None:
@@ -318,4 +343,4 @@ def test_cli_mcp_subprocess_smoke(cmd_args: list[str]) -> None:
     lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert len(lines) == 2
     assert lines[0]["result"]["serverInfo"]["name"] == "rerunner"
-    assert len(lines[1]["result"]["tools"]) == 8
+    assert lines[1]["result"]["tools"] == TOOL_DEFINITIONS
