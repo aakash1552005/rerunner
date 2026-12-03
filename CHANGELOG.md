@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.8](https://github.com/aakash1552005/rerunner/compare/v0.3.7...v0.3.8) (2026-12-03)
+
+
+### Features
+
+* **cli:** color added and removed cassette steps ([#185](https://github.com/aakash1552005/rerunner/issues/185)) ([ac2127f](https://github.com/aakash1552005/rerunner/commit/ac2127fe48bfc61844fdcd3c0e93945d60a25480)), closes [#171](https://github.com/aakash1552005/rerunner/issues/171)
+* **eval:** generate concurrent synthetic HTTP replay workloads ([#184](https://github.com/aakash1552005/rerunner/issues/184)) ([08778d7](https://github.com/aakash1552005/rerunner/commit/08778d7550c455323914fee85a74dfa402c103f7))
+
 ## [0.3.7](https://github.com/aakash1552005/rerunner/compare/v0.3.6...v0.3.7) (2026-12-02)
 
 
