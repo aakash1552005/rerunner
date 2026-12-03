@@ -51,11 +51,11 @@ class _ReplayByteStream(httpx.SyncByteStream):
 
     def __iter__(self) -> Iterator[bytes]:
         for index, chunk in enumerate(self.chunks):
-            if index > 0:
-                if self.chunk_delay_seconds > 0:
+            if self.chunk_delay_seconds > 0:
+                if index > 0:
                     time.sleep(self.chunk_delay_seconds)
-                elif index < len(self.chunk_delays_ms) and self.chunk_delays_ms[index] > 0:
-                    time.sleep(self.chunk_delays_ms[index] / 1000.0)
+            elif index < len(self.chunk_delays_ms) and self.chunk_delays_ms[index] > 0:
+                time.sleep(self.chunk_delays_ms[index] / 1000.0)
             yield chunk
 
 
