@@ -561,6 +561,10 @@ rerunner keygen -o .keys
 rerunner sign session.jsonl --private-key .keys/rerunner_ed25519.key
 ```
 
+In a color-capable terminal, `rerunner diff` highlights added steps in green and
+removed steps in red. Redirected output stays plain; set `NO_COLOR=1` to disable
+colors in the terminal.
+
 With `--pseudonymize`, scrub replaces recognized emails, UUIDs, US SSNs and
 Luhn-valid 16-digit card strings with deterministic synthetic values. Emails use
 the reserved documentation domain `example.org` so Pydantic `EmailStr` accepts
