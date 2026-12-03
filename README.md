@@ -549,6 +549,9 @@ rerunner inspect session.jsonl --export-html trace.html
 # Start cross-language HTTP/SSE replay proxy for TypeScript, Go, Rust, or Docker agents
 rerunner serve session.jsonl --mode replay --port 8080
 
+# Replay 50 concurrent copies of a recorded HTTP session locally
+rerunner load-gen session.jsonl --concurrency 50 --json
+
 # Start stdio MCP server or auto-configure Claude Code, Cursor, and Codex
 rerunner mcp
 rerunner setup --clients claude,cursor,codex
@@ -576,6 +579,26 @@ continues to flag PII-shaped synthetic values. Review the output before sharing.
 The original request matching keys are retained, as in ordinary scrub, so replay
 with the original test requests remains possible; this does not re-key requests
 for a new pseudonymized input corpus. `--dry-run` does not write output.
+
+### Synthetic load generation
+
+`rerunner load-gen` replays the HTTP interactions of a local, integrity-checked
+cassette once per concurrent session (1–100). Each session uses an independent
+replay-only mock proxy bound to loopback, preserving the order of its HTTP
+requests and isolating its replay cursors. No provider requests or redirects are made, recorded request headers are not
+forwarded, and tool executions or side effects are not performed. Non-HTTP steps
+are counted as skipped. Unsupported HTTP methods or base64 responses are rejected
+before the run. Strict request matching is used: a cassette whose sanitized
+request no longer matches its recorded key is reported as a replay mismatch.
+
+Use `--timeout` to set the socket I/O timeout in seconds (default: 10).
+The report contains request counts, HTTP errors (non-2xx recorded responses),
+replay mismatches, transport errors, end-to-end throughput (including mock server
+startup and shutdown), and nearest-rank p50/p95 request latency. The latency
+includes the complete response read, including streamed content; recorded
+timing is not simulated. Use `--json` for CI automation. The command exits
+nonzero on invalid input or any failed request. This measures the local replay
+stack, not the live provider or the agent's decision-making performance.
 
 ### Pre-commit cassette security audit
 
