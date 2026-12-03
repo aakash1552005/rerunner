@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 import typer
@@ -30,6 +31,7 @@ from rerunner.integrity import (
     sign_merkle_root_ed25519,
     verify_merkle_root_ed25519,
 )
+from rerunner.load_gen import MAX_CONCURRENCY, generate_load
 from rerunner.mcp_server import serve_stdio
 from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
@@ -415,6 +417,36 @@ def play(
                     border_style="magenta",
                 )
             )
+
+
+@app.command(name="load-gen")
+def load_gen(
+    cassette_path: Path = typer.Argument(..., help="Local cassette file to replay."),
+    concurrency: int = typer.Option(
+        1, "--concurrency", min=1, max=MAX_CONCURRENCY, help="Concurrent sessions."
+    ),
+    timeout: float = typer.Option(10.0, "--timeout", help="Socket I/O timeout in seconds."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable metrics."),
+) -> None:
+    """Stress-test local mock HTTP servers with concurrent recorded sessions."""
+    try:
+        report = generate_load(cassette_path, concurrency=concurrency, timeout=timeout)
+    except Exception as exc:
+        typer.echo(f"Load generation failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    metrics = asdict(report)
+    if json_output:
+        typer.echo(json.dumps(metrics))
+    else:
+        table = Table(title="Local replay load test")
+        table.add_column("Metric")
+        table.add_column("Value", justify="right")
+        for key, value in metrics.items():
+            table.add_row(key, f"{value:.3f}" if isinstance(value, float) else str(value))
+        console.print(table)
+    if report.failed:
+        raise typer.Exit(code=1)
 
 
 @app.command(name="export-otel")
