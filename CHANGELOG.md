@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.9](https://github.com/aakash1552005/rerunner/compare/v0.3.8...v0.3.9) (2026-12-04)
+
+
+### Features
+
+* **openai:** support Responses API streaming token accounting ([#187](https://github.com/aakash1552005/rerunner/issues/187)) ([dffbdf7](https://github.com/aakash1552005/rerunner/commit/dffbdf7873f7085151fea8f7863dbb66f33c6ad1))
+
 ## [0.3.8](https://github.com/aakash1552005/rerunner/compare/v0.3.7...v0.3.8) (2026-12-03)
 
 
