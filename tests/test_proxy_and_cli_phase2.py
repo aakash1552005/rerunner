@@ -267,3 +267,72 @@ def test_cli_cost_json_and_inspect_filters_and_html_trace(tmp_path: Path) -> Non
     # Ensure HTML escaping neutralizes raw <script> tag from side-effect payload
     assert "<script>alert(1)</script>" not in html_text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
+
+
+def test_responses_api_replay_and_accounting(tmp_path: Path) -> None:
+    from rerunner.cassette_ops import extract_detailed_tokens_from_body
+    from rerunner.reports import compare_cost_regression
+
+    usage = {
+        "input_tokens": 100,
+        "output_tokens": 40,
+        "total_tokens": 140,
+        "output_tokens_details": {"reasoning_tokens": 20},
+    }
+    payload = {"model": "gpt-4o", "usage": usage}
+    terminal = json.dumps({"type": "response.completed", "response": payload})
+    sse = (
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi"}\n\n'
+        f"event: response.completed\ndata: {terminal}\n\n"
+    )
+    url = "https://example.invalid/v1/responses"
+    for name, body in (("json", json.dumps(payload)), ("sse", sse)):
+        path = tmp_path / name / "case.jsonl"
+        path.parent.mkdir()
+        cassette = Cassette(path)
+        stream = name == "sse"
+        req = json.dumps({"model": "gpt-4o", "stream": stream})
+        cassette.append_entry(
+            CassetteEntry(
+                step=1,
+                entry_type="http",
+                request=RecordedRequest(
+                    method="POST",
+                    url=url,
+                    headers={},
+                    body=req,
+                    request_key=compute_request_key("POST", url, req),
+                ),
+                response=RecordedResponse(
+                    status_code=200,
+                    headers={"content-type": "text/event-stream" if stream else "application/json"},
+                    body=body,
+                    is_streaming=stream,
+                    chunks=[body[:35], body[35:]] if stream else [],
+                ),
+            )
+        )
+        cassette.save()
+        loaded = Cassette.load(path, verify_integrity=True).entries[0].response
+        assert loaded is not None
+        assert extract_detailed_tokens_from_body(loaded.body)["reasoning"] == 20
+        result = runner.invoke(app, ["cost", str(path), "--json"])
+        assert result.exit_code == 0, result.output
+        cost = json.loads(result.output)
+        assert cost["total_tokens"] == 140
+        assert cost["by_model"]["gpt-4o"]["estimated_cost_usd"] == 0.00065
+        server = RerunnerProxyServer(path, port=0, mode="replay").start_in_thread()
+        try:
+            response = httpx.post(server.base_url + "/v1/responses", content=req, timeout=5)
+            assert response.status_code == 200
+            assert response.text == body
+            miss = httpx.post(
+                server.base_url + "/v1/responses", json={"input": "missing"}, timeout=5
+            )
+            assert miss.status_code == 502
+        finally:
+            server.shutdown()
+    report, regression = compare_cost_regression(tmp_path / "json", tmp_path / "sse", 0)
+    assert not regression
+    assert "| Recorded tokens | 140 | 140 |" in report
+    assert "| Estimated USD | 0.00065 | 0.00065 |" in report

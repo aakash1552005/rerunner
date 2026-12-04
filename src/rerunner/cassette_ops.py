@@ -48,14 +48,63 @@ MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
 DEFAULT_INPUT_OUTPUT_PRICING_USD = (2.50, 10.00)
 
 
+def decode_usage_response(body: str) -> dict[str, Any]:
+    """Decode JSON or a complete Responses API terminal SSE event.
+
+    Only completed/incomplete terminal events carry authoritative usage.
+    Reject ambiguous terminal events instead of summing cumulative counts.
+    """
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        data = None
+    else:
+        if isinstance(data, dict):
+            return data
+        raise ValueError("Expected a JSON response object")
+
+    terminal: dict[str, Any] | None = None
+    event_name = ""
+    lines: list[str] = []
+    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if line.startswith("event:"):
+            event_name = line[6:].removeprefix(" ")
+        elif line.startswith("data:"):
+            lines.append(line[5:].removeprefix(" "))
+        elif not line:
+            if lines:
+                raw = "\n".join(lines)
+                if raw != "[DONE]":
+                    event = json.loads(raw)
+                    if not isinstance(event, dict):
+                        raise ValueError("Invalid SSE event")
+                    kind = event.get("type")
+                    if event_name and event_name != kind:
+                        raise ValueError("Conflicting SSE event type")
+                    if kind in ("response.completed", "response.incomplete"):
+                        response = event.get("response")
+                        if not isinstance(response, dict) or terminal is not None:
+                            raise ValueError("Invalid or ambiguous terminal response")
+                        terminal = response
+                    elif kind in ("response.failed", "error"):
+                        raise ValueError("Failed SSE response")
+                    elif terminal is not None:
+                        raise ValueError("Unexpected event after terminal response")
+            lines = []
+            event_name = ""
+    if lines or terminal is None:
+        raise ValueError("Missing complete terminal SSE response")
+    return terminal
+
+
 def extract_model_from_bodies(req_body: str, resp_body: str) -> str | None:
     """Extract model identifier from recorded HTTP response or request JSON payloads."""
     for raw in (resp_body, req_body):
         if not raw:
             continue
         try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, TypeError, ValueError):
+            data = decode_usage_response(raw)
+        except (TypeError, ValueError):
             continue
         if isinstance(data, dict):
             model = data.get("model") or data.get("modelVersion")
@@ -125,7 +174,7 @@ def estimate_entry_cost_usd(
 
 
 def extract_detailed_tokens_from_body(body_str: str) -> dict[str, int]:
-    """Extract prompt, completion, total, and prompt-caching token counts from a JSON response body."""
+    """Extract prompt, completion, total, and prompt-caching token counts from JSON or terminal Responses API SSE."""
     result = {
         "prompt": 0,
         "completion": 0,
@@ -137,7 +186,7 @@ def extract_detailed_tokens_from_body(body_str: str) -> dict[str, int]:
     if not body_str:
         return result
     try:
-        data = json.loads(body_str)
+        data = decode_usage_response(body_str)
         if isinstance(data, dict):
             usage = data.get("usage")
             if isinstance(usage, dict):
@@ -152,8 +201,9 @@ def extract_detailed_tokens_from_body(body_str: str) -> dict[str, int]:
                     usage.get("cache_read_input_tokens") or usage.get("cache_read_tokens") or 0
                 )
                 reasoning = 0
-                if isinstance(usage.get("completion_tokens_details"), dict):
-                    reasoning = usage["completion_tokens_details"].get("reasoning_tokens") or 0
+                details = usage.get("completion_tokens_details", usage.get("output_tokens_details"))
+                if isinstance(details, dict):
+                    reasoning = details.get("reasoning_tokens") or 0
                 total = usage.get("total_tokens")
                 if total is None or not isinstance(total, int):
                     total = int(prompt) + int(comp) + int(cache_creation) + int(cache_read)

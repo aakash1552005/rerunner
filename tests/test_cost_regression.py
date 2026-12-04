@@ -327,3 +327,30 @@ def test_explicit_zero_pricing_is_not_missing(
     report, regression = compare_cost_regression(base, current, 0)
     assert not regression
     assert "| Estimated USD | 0 | 0 | 0% | OK |" in report
+
+
+@pytest.mark.parametrize(
+    "kind", ["missing", "duplicate", "malformed", "cached", "conflict", "failed", "truncated"]
+)
+def test_responses_sse_gate_rejects_unreliable_usage(kind: str) -> None:
+    from rerunner.reports import _measured_usage
+
+    data = {"input_tokens": 100, "output_tokens": 40, "total_tokens": 140}
+    if kind == "cached":
+        data["input_tokens_details"] = {"cached_tokens": 10}  # type: ignore[assignment]
+    if kind == "conflict":
+        data["total_tokens"] = 141
+    event = json.dumps({"type": "response.completed", "response": {"usage": data}})
+    body = f"event: response.completed\ndata: {event}\n\n"
+    if kind == "missing":
+        body = 'data: {"type":"response.output_text.delta"}\n\n'
+    elif kind == "duplicate":
+        body += body
+    elif kind == "malformed":
+        body = "data: {\n\n" + body
+    elif kind == "failed":
+        body += 'data: {"type":"response.failed"}\n\n'
+    elif kind == "truncated":
+        body = body.rstrip("\n")
+    with pytest.raises(ValueError):
+        _measured_usage(body)

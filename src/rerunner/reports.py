@@ -15,6 +15,7 @@ from typing import Any
 from rerunner.cassette import Cassette
 from rerunner.cassette_ops import (
     CASSETTE_EXTENSIONS,
+    decode_usage_response,
     estimate_entry_cost_usd,
     extract_detailed_tokens_from_body,
     extract_model_from_bodies,
@@ -409,7 +410,6 @@ def generate_savings_markdown(
 
 def generate_trace_html_report(cassette_path: Path | str) -> str:
     """Render a zero-CDN interactive HTML flight trace timeline for a cassette."""
-    import json
     from rerunner.cassette import Cassette
     from rerunner.cassette_ops import extract_entry_info, verify_cassette_report
 
@@ -597,8 +597,8 @@ def _cost_cases(directory: Path) -> dict[str, Path]:
 
 def _measured_usage(body: str) -> dict[str, int]:
     """Reject missing or malformed usage instead of treating it as zero."""
-    data = json.loads(body)
-    usage = data.get("usage") if isinstance(data, dict) else None
+    data = decode_usage_response(body)
+    usage = data.get("usage")
     if not isinstance(usage, dict):
         raise ValueError("Missing recorded usage")
 
