@@ -12,13 +12,16 @@ from rerunner.cassette import Cassette
 from rerunner.integrations import wrap_gemini_client
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
-genai = pytest.importorskip("google.genai")
+    from google import genai
+else:
+    genai = pytest.importorskip("google.genai")
 MODEL = "gemini-2.5-flash"
 
 
-def _make_client(transport: httpx.MockTransport):
+def _make_client(transport: httpx.MockTransport) -> genai.Client:
     return genai.Client(
         api_key="synthetic",
         http_options=genai.types.HttpOptions(
@@ -29,16 +32,16 @@ def _make_client(transport: httpx.MockTransport):
     )
 
 
-def _reply(text: str) -> dict:
+def _reply(text: str) -> dict[str, object]:
     return {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]}
 
 
 class _Events(httpx.SyncByteStream, httpx.AsyncByteStream):
-    def __iter__(self):
+    def __iter__(self) -> Iterator[bytes]:
         for part in ("one", "two"):
             yield f"data: {json.dumps(_reply(part))}\n\n".encode()
 
-    async def __aiter__(self):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
         for chunk in self:
             yield chunk
 
@@ -56,38 +59,48 @@ async def test_gemini_records_and_replays_sync_and_async(tmp_path: Path) -> None
         return httpx.Response(200, json=_reply("fixture"))
 
     cassette = tmp_path / "gemini.jsonl"
-    calls = {
-        "model": MODEL,
-        "contents": [
-            genai.types.Part.from_text(text="synthetic prompt"),
-            genai.types.Part.from_bytes(data=b"fixture-bytes", mime_type="image/png"),
+    contents = [
+        genai.types.Part.from_text(text="synthetic prompt"),
+        genai.types.Part.from_bytes(data=b"fixture-bytes", mime_type="image/png"),
+    ]
+    config = genai.types.GenerateContentConfig(
+        system_instruction="synthetic system instruction",
+        tools=[
+            genai.types.Tool(
+                function_declarations=[
+                    genai.types.FunctionDeclaration(name="synthetic_tool", description="test"),
+                ],
+            ),
         ],
-        "config": genai.types.GenerateContentConfig(
-            system_instruction="synthetic system instruction",
-            tools=[
-                genai.types.Tool(
-                    function_declarations=[
-                        genai.types.FunctionDeclaration(name="synthetic_tool", description="test"),
-                    ],
-                ),
-            ],
-        ),
-    }
+    )
 
-    async def exercise(client) -> None:
-        assert client.models.generate_content(**calls).text == "fixture"
-        assert (await client.aio.models.generate_content(**calls)).text == "fixture"
-        assert [event.text for event in client.models.generate_content_stream(**calls)] == [
+    async def exercise(client: genai.Client) -> None:
+        assert (
+            client.models.generate_content(model=MODEL, contents=contents, config=config).text
+            == "fixture"
+        )
+        assert (
+            await client.aio.models.generate_content(model=MODEL, contents=contents, config=config)
+        ).text == "fixture"
+        assert [
+            event.text
+            for event in client.models.generate_content_stream(
+                model=MODEL, contents=contents, config=config
+            )
+        ] == [
             "one",
             "two",
         ]
-        stream = await client.aio.models.generate_content_stream(**calls)
+        stream = await client.aio.models.generate_content_stream(
+            model=MODEL, contents=contents, config=config
+        )
         assert [event.text async for event in stream] == ["one", "two"]
 
     def unexpected_call(_: httpx.Request) -> httpx.Response:
         pytest.fail("Offline replay reached the fake SDK endpoint")
 
-    for mode, handler in [("record", fake_endpoint), ("replay", unexpected_call)]:
+    for mode in ("record", "replay"):
+        handler = fake_endpoint if mode == "record" else unexpected_call
         client = _make_client(httpx.MockTransport(handler))
         try:
             assert wrap_gemini_client(client, cassette, mode=mode) is client
