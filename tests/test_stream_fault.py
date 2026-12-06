@@ -174,12 +174,12 @@ def test_abort_variant_contract(tmp_path: Path, provider: str) -> None:
     assert "terminal_stream_fault" not in canonical_entry_payload(c.entries[1])
     assert source.read_bytes() == before
     # Removing a non-default fault marker without re-chaining is tampering.
-    lines = destination.read_text().splitlines()
+    lines = destination.read_text(encoding="utf-8").splitlines()
     data = json.loads(lines[1])
     del data["response"]["terminal_stream_fault"]
     lines[1] = json.dumps(data)
     tampered = tmp_path / "tampered.jsonl"
-    tampered.write_text("\n".join(lines) + "\n")
+    tampered.write_text("\n".join(lines) + "\n", encoding="utf-8")
     with pytest.raises(CassetteError, match="Integrity"):
         Cassette.load(tampered)
 

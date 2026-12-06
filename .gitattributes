@@ -1,0 +1,3 @@
+# Frozen byte-level integrity fixtures: do not convert line endings.
+/tests/fixtures/legacy-sha256.jsonl -text
+/tests/fixtures/legacy-hmac.jsonl -text
