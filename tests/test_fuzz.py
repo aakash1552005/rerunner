@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
@@ -13,7 +14,7 @@ from typer.testing import CliRunner
 from rerunner.async_transport import AsyncCassetteTransport
 from rerunner.cassette import Cassette, CassetteError
 from rerunner.cli import app
-from rerunner.fuzz import FaultStrategy, fuzz_cassette
+from rerunner.fuzz import FaultStrategy, _variant, fuzz_cassette
 from rerunner.matcher import compute_request_key
 from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
 from rerunner.transport import CassetteTransport
@@ -231,3 +232,10 @@ def test_rate_zero_preserves_entries(tmp_path: Path) -> None:
     report = fuzz_cassette(source, dest, strategy=FaultStrategy.RATE_LIMIT, rate=0)
     assert report.mutated == 0
     assert Cassette.load(source).entries == Cassette.load(dest).entries
+
+
+def test_variant_rejects_unhandled_strategy() -> None:
+    # Simulate a future strategy that reaches the internal dispatch.
+    unknown = cast(FaultStrategy, "future-strategy")
+    with pytest.raises(AssertionError, match="future-strategy"):
+        _variant(entry(1), unknown)

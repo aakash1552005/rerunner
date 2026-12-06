@@ -10,6 +10,7 @@ from enum import StrEnum
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import assert_never
 from urllib.parse import urlsplit
 
 from rerunner.cassette import Cassette
@@ -213,11 +214,17 @@ def _variant(entry: CassetteEntry, strategy: FaultStrategy) -> RecordedResponse 
     provider = _provider(entry)
     if provider is None:
         return None
-    if strategy == FaultStrategy.CORRUPT_JSON:
-        return _corrupt_arguments(response, provider)
-    if strategy == FaultStrategy.STREAM_ABORT:
-        return _abort_stream(response)
-    return _error(response, provider, strategy == FaultStrategy.RATE_LIMIT)
+    match strategy:
+        case FaultStrategy.CORRUPT_JSON:
+            return _corrupt_arguments(response, provider)
+        case FaultStrategy.STREAM_ABORT:
+            return _abort_stream(response)
+        case FaultStrategy.RATE_LIMIT:
+            return _error(response, provider, True)
+        case FaultStrategy.CONTEXT_SPILL:
+            return _error(response, provider, False)
+        case _:
+            assert_never(strategy)
 
 
 def fuzz_cassette(
