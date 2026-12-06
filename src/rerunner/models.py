@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Literal
-from pydantic import BaseModel, Field
+from typing import Any, Literal, Self
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 
 class RecordedRequest(BaseModel):
@@ -15,6 +21,9 @@ class RecordedRequest(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     body: str = ""
     request_key: str = ""
+
+
+TerminalStreamFault = Literal["connection_drop"]
 
 
 class RecordedResponse(BaseModel):
@@ -28,6 +37,27 @@ class RecordedResponse(BaseModel):
     is_streaming: bool = False
     is_base64: bool = False
     http_version: str = "HTTP/1.1"
+    # Only explicit synthetic transport failures change the serialized contract.
+    terminal_stream_fault: TerminalStreamFault | None = None
+
+    @model_validator(mode="after")
+    def _validate_terminal_stream_fault(self) -> Self:
+        if self.terminal_stream_fault is not None and (
+            not self.is_streaming or self.is_base64 or not any(self.chunks)
+        ):
+            raise ValueError("A terminal stream fault requires a nonempty text stream")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_response(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+        # An explicit dict return annotation would erase the model's field-level
+        # serialization JSON schema in Pydantic. The wrapper preserves that schema.
+        data: dict[str, Any] = handler(self)
+        # Omit only the new unset field, including in nested entry serialization.
+        # Excluding all defaults/None would invalidate historical hash chains.
+        if self.terminal_stream_fault is None:
+            data.pop("terminal_stream_fault", None)
+        return data
 
 
 class CassetteMetadata(BaseModel):
