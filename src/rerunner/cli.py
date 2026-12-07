@@ -25,6 +25,7 @@ from rerunner.cassette_ops import (
     verify_cassette_report,
 )
 from rerunner.config import DEFAULT_CASSETTE_DIR, config_cassette_dir
+from rerunner.fuzz import FaultStrategy, fuzz_cassette
 from rerunner.integrity import (
     compute_merkle_root,
     generate_ed25519_keypair,
@@ -452,6 +453,23 @@ def load_gen(
         console.print(table)
     if report.failed:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def fuzz(
+    cassette_path: Path = typer.Argument(..., help="Local sanitized cassette."),
+    output_path: Path = typer.Option(..., "--output", "-o", help="New cassette path."),
+    strategy: FaultStrategy = typer.Option(..., "--strategy"),
+    rate: float = typer.Option(1.0, "--rate", help="Probability per eligible response (0-1)."),
+    seed: int = typer.Option(42, "--seed", help="Deterministic selection seed."),
+) -> None:
+    """Create an offline fault-injected variant without modifying the input."""
+    try:
+        report = fuzz_cassette(cassette_path, output_path, strategy=strategy, rate=rate, seed=seed)
+    except Exception as exc:
+        typer.echo(f"Fault injection failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(asdict(report)))
 
 
 @app.command(name="export-otel")

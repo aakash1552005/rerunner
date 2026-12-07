@@ -197,15 +197,27 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "close")
+                abort = recorded.terminal_stream_fault == "connection_drop"
+                if abort:
+                    # An EOF-delimited response would look successful. Frame the
+                    # prefix as HTTP/1.1 chunks, then omit the terminating zero chunk.
+                    self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
+                self.close_connection = True
                 for idx, chunk in enumerate(recorded.chunks):
                     if config.simulate_latency and idx < len(recorded.chunk_delays_ms):
                         delay = recorded.chunk_delays_ms[idx]
                         if delay > 0:
                             time.sleep(delay / 1000.0)
-                    self.wfile.write(chunk.encode("utf-8"))
+                    payload = chunk.encode("utf-8")
+                    if abort:
+                        if payload:
+                            self.wfile.write(
+                                f"{len(payload):X}\r\n".encode("ascii") + payload + b"\r\n"
+                            )
+                    else:
+                        self.wfile.write(payload)
                     self.wfile.flush()
-                self.close_connection = True
                 return
 
             payload = recorded.body.encode("utf-8")

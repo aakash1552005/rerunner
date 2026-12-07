@@ -584,6 +584,49 @@ The original request matching keys are retained, as in ordinary scrub, so replay
 with the original test requests remains possible; this does not re-key requests
 for a new pseudonymized input corpus. `--dry-run` does not write output.
 
+### Synthetic cassette fault injection
+
+```bash
+rerunner fuzz synthetic.jsonl -o synthetic-429.jsonl --strategy rate-limit --seed 42 --rate 0.5
+rerunner fuzz synthetic.jsonl -o synthetic-context.jsonl --strategy context-spill
+rerunner fuzz synthetic.jsonl -o synthetic-corrupt.jsonl --strategy corrupt-json
+rerunner fuzz synthetic.jsonl -o synthetic-abort.jsonl --strategy stream-abort
+```
+
+Use only sanitized, local, uncompressed JSONL cassettes. The output must be a
+new file in an existing directory. The command verifies the input hash chain,
+preserves request keys and entry ordering, regenerates the output hash chain,
+and never contacts an upstream provider. It emits eligible, mutated and total
+entry counts as JSON. `--rate` is a probability per eligible entry (0 to 1),
+not a fixed percentage. The same source bytes, seed and options produce the
+same output bytes.
+
+`rate-limit` (HTTP 429 with Retry-After) and `context-spill` (HTTP 400) support
+successful POST responses from the canonical OpenAI Chat Completions, OpenAI
+Responses and Anthropic Messages endpoints. `corrupt-json` truncates one
+valid string-encoded function argument in a buffered OpenAI Chat Completions
+or Responses payload while preserving the outer JSON envelope. Other
+providers, already-failed responses, and unsupported argument representations
+are not mutated. A strategy with no eligible entries fails without writing
+an output. These are synthetic representative error fixtures, not a guarantee
+of every provider's possible response.
+
+`stream-abort` supports text SSE streams with at least two recorded characters
+at the same three endpoints. It retains the first half of the recorded text (on Unicode character
+boundaries), preserving the retained chunk delays, and marks the response
+with `terminal_stream_fault: "connection_drop"`. Sync and async HTTPX replay
+yield the prefix then raise `httpx.RemoteProtocolError`; proxy replay sends an
+incomplete HTTP/1.1 chunked response and closes the connection without a
+terminating chunk. Normal streams still end normally.
+
+The optional fault field is omitted entirely when unset, so existing serialized
+entries and their SHA-256/HMAC chains remain unchanged. Fault-injected cassettes
+require a reader that supports the new field: older integrity-checking readers
+reject the changed hash, and older readers with verification disabled may
+ignore the field and replay an ordinary EOF. Use the supported HTTPX or proxy
+replay paths to exercise the injected transport failure. This does not change
+record-mode capture of real transport failures.
+
 ### Synthetic load generation
 
 `rerunner load-gen` replays the HTTP interactions of a local, integrity-checked

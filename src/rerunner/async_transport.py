@@ -19,7 +19,7 @@ from rerunner.matcher import (
     normalize_body,
     normalize_headers,
 )
-from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
+from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse, TerminalStreamFault
 from rerunner.sanitizer import (
     PiiRedactor,
     sanitize_body,
@@ -45,10 +45,12 @@ class _AsyncReplayByteStream(httpx.AsyncByteStream):
         chunks: list[bytes],
         chunk_delay_ms: int = 0,
         chunk_delays_ms: list[float] | None = None,
+        terminal_stream_fault: TerminalStreamFault | None = None,
     ) -> None:
         self.chunks = chunks
         self.chunk_delay_seconds = chunk_delay_ms / 1000 if chunk_delay_ms > 0 else 0.0
         self.chunk_delays_ms = chunk_delays_ms or []
+        self.terminal_stream_fault = terminal_stream_fault
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         for index, chunk in enumerate(self.chunks):
@@ -58,6 +60,8 @@ class _AsyncReplayByteStream(httpx.AsyncByteStream):
             elif index < len(self.chunk_delays_ms) and self.chunk_delays_ms[index] > 0:
                 await asyncio.sleep(self.chunk_delays_ms[index] / 1000.0)
             yield chunk
+        if self.terminal_stream_fault == "connection_drop":
+            raise httpx.RemoteProtocolError("Injected terminal stream connection drop")
 
 
 class _RecordingAsyncByteStream(httpx.AsyncByteStream):
@@ -289,6 +293,7 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
                         [chunk.encode("utf-8") for chunk in match.response.chunks],
                         chunk_delay_ms=self.chunk_delay_ms,
                         chunk_delays_ms=match.response.chunk_delays_ms,
+                        terminal_stream_fault=match.response.terminal_stream_fault,
                     ),
                     request=request,
                 )
