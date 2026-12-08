@@ -40,6 +40,48 @@ def test_session_auto_mode_new_and_existing(tmp_path: Path) -> None:
         assert resp.json()["message"] == "hello"
 
 
+def test_record_missing_mode_replays_and_appends_sync(tmp_path: Path) -> None:
+    cassette_file = tmp_path / "record_missing.jsonl"
+    with Session(cassette_file, mode="record") as session:
+        session.transport.real_transport = httpx.MockTransport(_mock_handler)
+        session.get_client().get("https://api.example.com/test")
+
+    live_paths: list[str] = []
+
+    def live_handler(request: httpx.Request) -> httpx.Response:
+        live_paths.append(request.url.path)
+        return httpx.Response(201, json={"path": request.url.path})
+
+    with Session(cassette_file, mode="record-missing") as session:
+        assert session.mode == "record-missing"
+        session.transport.real_transport = httpx.MockTransport(live_handler)
+        client = session.get_client()
+        cached = client.get("https://api.example.com/test")
+        fresh = client.get("https://api.example.com/new")
+        assert cached.status_code == 200
+        assert cached.json()["message"] == "hello"
+        assert fresh.status_code == 201
+        assert fresh.json()["path"] == "/new"
+
+    assert live_paths == ["/new"]
+    with Session(cassette_file, mode="replay") as session:
+        client = session.get_client()
+        assert client.get("https://api.example.com/test").status_code == 200
+        assert client.get("https://api.example.com/new").status_code == 201
+
+
+def test_record_missing_mode_accepts_empty_cassette(tmp_path: Path) -> None:
+    cassette_file = tmp_path / "empty_record_missing.jsonl"
+    cassette_file.touch()
+    with Session(cassette_file, mode="record-missing") as session:
+        session.transport.real_transport = httpx.MockTransport(_mock_handler)
+        response = session.get_client().get("https://api.example.com/test")
+        assert response.status_code == 200
+
+    with Session(cassette_file, mode="replay") as session:
+        assert session.get_client().get("https://api.example.com/test").status_code == 200
+
+
 def test_session_replay_mode_missing_raises_error(tmp_path: Path) -> None:
     missing_file = tmp_path / "missing.jsonl"
     with (
@@ -123,6 +165,39 @@ async def test_async_session_context_manager(tmp_path: Path) -> None:
         resp = await client.get("https://api.example.com/async")
         assert resp.status_code == 200
         assert resp.json()["async"] is True
+
+
+@pytest.mark.asyncio
+async def test_record_missing_mode_replays_and_appends_async(tmp_path: Path) -> None:
+    cassette_file = tmp_path / "record_missing_async.jsonl"
+
+    async def initial_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"path": request.url.path})
+
+    async with Session(cassette_file, mode="record") as session:
+        session.async_transport.real_transport = httpx.MockTransport(initial_handler)
+        client = session.get_async_client()
+        await client.get("https://api.example.com/cached")
+
+    live_paths: list[str] = []
+
+    async def live_handler(request: httpx.Request) -> httpx.Response:
+        live_paths.append(request.url.path)
+        return httpx.Response(201, json={"path": request.url.path})
+
+    async with Session(cassette_file, mode="record-missing") as session:
+        session.async_transport.real_transport = httpx.MockTransport(live_handler)
+        client = session.get_async_client()
+        cached = await client.get("https://api.example.com/cached")
+        fresh = await client.get("https://api.example.com/new")
+        assert cached.status_code == 200
+        assert fresh.status_code == 201
+
+    assert live_paths == ["/new"]
+    async with Session(cassette_file, mode="replay") as session:
+        client = session.get_async_client()
+        assert (await client.get("https://api.example.com/cached")).status_code == 200
+        assert (await client.get("https://api.example.com/new")).status_code == 201
 
 
 def test_session_forwards_pii_redactor_to_transports(tmp_path: Path) -> None:
