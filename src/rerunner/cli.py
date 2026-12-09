@@ -1361,5 +1361,32 @@ def sign(
     console.print(f"Merkle root: [cyan]{merkle_root}[/]")
 
 
+@app.command()
+def completion(
+    shell: str = typer.Argument(
+        ...,
+        help="Shell to generate completion script for (bash, zsh, fish, powershell).",
+    ),
+) -> None:
+    """Print shell auto-completion script for Bash, Zsh, Fish, or PowerShell."""
+    import click.shell_completion
+    import typer.main
+
+    normalized = shell.strip().lower()
+    comp_cls = click.shell_completion.get_completion_class(normalized)
+    if comp_cls is None:
+        console.print(
+            f"[bold red]Unsupported shell:[/] {shell}. "
+            "Supported shells: bash, zsh, fish, powershell."
+        )
+        raise typer.Exit(code=1)
+
+    click_cmd: Any = typer.main.get_command(app)
+    script = comp_cls(click_cmd, {}, "rerunner", "_RERUNNER_COMPLETE").source()
+    sys.stdout.write(script)
+    if not script.endswith("\n"):
+        sys.stdout.write("\n")
+
+
 if __name__ == "__main__":
     app()
