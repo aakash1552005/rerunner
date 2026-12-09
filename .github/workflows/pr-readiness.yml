@@ -1,7 +1,7 @@
 name: PR readiness
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types:
       [
@@ -13,9 +13,7 @@ on:
         converted_to_draft,
       ]
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 concurrency:
   group: pr-readiness-${{ github.event.pull_request.number }}
@@ -28,29 +26,32 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: Check author ownership declaration
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const pr = context.payload.pull_request;
-            if (!pr) return;
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
 
-            const author = (pr.user?.login || "").toLowerCase();
-            if (author === "dependabot[bot]" || author === "renovate[bot]" || author === "release-please[bot]") {
-              core.info(`Skipping author readiness check for automation bot ${author}.`);
-              return;
-            }
+          author = os.environ.get("PR_AUTHOR", "").lower()
+          if author in {"dependabot[bot]", "renovate[bot]", "release-please[bot]"}:
+              print(f"Skipping author readiness check for automation bot {author}.")
+              sys.exit(0)
 
-            if (pr.draft) {
-              core.info("Draft PR: skipping readiness enforcement until marked ready for review.");
-              return;
-            }
+          if os.environ.get("PR_DRAFT", "").lower() == "true":
+              print("Draft PR: skipping readiness enforcement until marked ready for review.")
+              sys.exit(0)
 
-            const body = pr.body || "";
-            const checked = /^- \[[xX]\] I have reviewed the complete diff myself/m.test(body);
-            if (!checked) {
-              core.setFailed(
-                "Author readiness declaration required: check `- [x] I have reviewed the complete diff myself and verified every modified behavior and test claim.` in the PR body."
-              );
-              return;
-            }
-            core.info("Author readiness declaration verified.");
+          body = os.environ.get("PR_BODY", "")
+          if not re.search(r"^- \[[xX]\] I have reviewed the complete diff myself", body, re.MULTILINE):
+              print(
+                  "Author readiness declaration required: check `- [x] I have reviewed the complete diff myself and verified every modified behavior and test claim.` in the PR body.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print("Author readiness declaration verified.")
+          PY
