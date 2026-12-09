@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.10](https://github.com/aakash1552005/rerunner/compare/v0.3.9...v0.3.10) (2026-12-09)
+
+
+### Features
+
+* **fuzz:** add deterministic cassette fault injection and terminal stream aborts ([#190](https://github.com/aakash1552005/rerunner/issues/190)) ([2757129](https://github.com/aakash1552005/rerunner/commit/2757129cab9cc1ccc5a8549146237f4f2e8c6b31))
+
+
+### Bug Fixes
+
+* **ci:** replace pull_request_target github-script in pr-readiness workflow ([#205](https://github.com/aakash1552005/rerunner/issues/205)) ([4e5eaec](https://github.com/aakash1552005/rerunner/commit/4e5eaecc0f113a8e34c827a21e8f49acdbb3d295))
+
 ## [0.3.9](https://github.com/aakash1552005/rerunner/compare/v0.3.8...v0.3.9) (2026-12-04)
 
 
