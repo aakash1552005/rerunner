@@ -20,8 +20,10 @@ from rerunner.cassette_ops import (
     extract_entry_info,
     extract_model_from_bodies,
     extract_tokens_from_body,
+    filter_cassette,
     merge_cassettes,
     scrub_cassette_file,
+    split_cassette,
     verify_cassette_report,
 )
 from rerunner.config import DEFAULT_CASSETTE_DIR, config_cassette_dir
@@ -1414,6 +1416,47 @@ def sign(
         return
 
     console.print(f"Merkle root: [cyan]{merkle_root}[/]")
+
+
+@app.command(name="filter")
+def filter_cmd(
+    input_path: Path = typer.Argument(..., help="Input cassette path."),
+    output_path: Path = typer.Argument(..., help="Output filtered cassette path."),
+    model: str | None = typer.Option(
+        None, "--model", "-m", help="Filter entries matching model substring."
+    ),
+    status_code: int | None = typer.Option(
+        None, "--status-code", "-s", help="Filter HTTP entries by status code."
+    ),
+    entry_type: str | None = typer.Option(
+        None, "--entry-type", "-t", help="Filter by entry type (http, side_effect, tool)."
+    ),
+) -> None:
+    """Filter entries from a cassette and write a re-signed output cassette."""
+    summary = filter_cassette(
+        input_path,
+        output_path,
+        model=model,
+        status_code=status_code,
+        entry_type=entry_type,
+    )
+    console.print(
+        f"[bold green]✔ Filtered {summary['matched_steps']}/{summary['input_steps']} entries[/] -> {summary['output_path']}"
+    )
+
+
+@app.command()
+def split(
+    input_path: Path = typer.Argument(..., help="Input cassette path."),
+    output_dir: Path = typer.Argument(..., help="Directory for output cassette shards."),
+    chunk_size: int = typer.Option(50, "--chunk-size", "-n", min=1, help="Max entries per shard."),
+    prefix: str = typer.Option("part", "--prefix", "-p", help="Filename prefix for output shards."),
+) -> None:
+    """Split a large cassette into fixed-size, SHA-256 re-signed shard cassettes."""
+    summary = split_cassette(input_path, output_dir, chunk_size=chunk_size, prefix=prefix)
+    console.print(
+        f"[bold green]✔ Split {summary['total_steps']} entries into {summary['chunks']} shard(s)[/] in {output_dir}"
+    )
 
 
 if __name__ == "__main__":

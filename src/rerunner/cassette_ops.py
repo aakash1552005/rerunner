@@ -882,3 +882,86 @@ def merge_cassettes(
         "deduplicated_removed": deduplicated_removed,
         "head_hash": expected_prev,
     }
+
+
+def _save_resigned_entries(entries: list[CassetteEntry], output_path: Path | str) -> str:
+    """Re-number, re-sign SHA-256 chain, and save entries into a cassette file."""
+    out = Cassette(output_path)
+    expected_prev = "GENESIS"
+    for step_num, entry in enumerate(entries, start=1):
+        copied = entry.model_copy(deep=True)
+        copied.step = step_num
+        copied.prev_hash = expected_prev
+        copied.entry_hash = compute_entry_hash(copied, expected_prev)
+        expected_prev = copied.entry_hash
+        out.entries.append(copied)
+    out._last_hash = expected_prev
+    out._step_counter = len(out.entries)
+    out.save(output_path)
+    return expected_prev
+
+
+def filter_cassette(
+    input_path: Path | str,
+    output_path: Path | str,
+    *,
+    model: str | None = None,
+    status_code: int | None = None,
+    entry_type: str | None = None,
+) -> dict[str, Any]:
+    """Filter cassette entries by model, HTTP status code, or entry type and re-sign."""
+    loaded = Cassette.load(input_path, verify_integrity=False)
+    matched: list[CassetteEntry] = []
+    for entry in loaded.entries:
+        if entry_type is not None and entry.entry_type.lower() != entry_type.strip().lower():
+            continue
+        if status_code is not None and (
+            not entry.response or entry.response.status_code != status_code
+        ):
+            continue
+        if model is not None:
+            info = extract_entry_info(entry)
+            target = str(info.get("target", ""))
+            req_body = entry.request.body if entry.request else ""
+            if model.lower() not in target.lower() and model.lower() not in req_body.lower():
+                continue
+        matched.append(entry)
+
+    head_hash = _save_resigned_entries(matched, output_path)
+    return {
+        "output_path": str(output_path),
+        "input_steps": len(loaded.entries),
+        "matched_steps": len(matched),
+        "head_hash": head_hash,
+    }
+
+
+def split_cassette(
+    input_path: Path | str,
+    output_dir: Path | str,
+    *,
+    chunk_size: int = 50,
+    prefix: str = "part",
+) -> dict[str, Any]:
+    """Split a large cassette into fixed-size, SHA-256 re-signed shard cassettes."""
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be >= 1")
+    loaded = Cassette.load(input_path, verify_integrity=False)
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    output_files: list[str] = []
+    if not loaded.entries:
+        return {"output_files": output_files, "total_steps": 0, "chunks": 0}
+
+    for idx, start in enumerate(range(0, len(loaded.entries), chunk_size), start=1):
+        chunk = loaded.entries[start : start + chunk_size]
+        part_path = out_dir / f"{prefix}_{idx:03d}.jsonl"
+        _save_resigned_entries(chunk, part_path)
+        output_files.append(str(part_path))
+
+    return {
+        "output_files": output_files,
+        "total_steps": len(loaded.entries),
+        "chunks": len(output_files),
+    }
