@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import sys
@@ -37,6 +38,7 @@ from rerunner.mcp_server import serve_stdio
 from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
     compare_cost_regression,
+    usage_stats,
     export_cost_html_report,
     export_trace_html_report,
     generate_savings_markdown,
@@ -330,43 +332,70 @@ def stats(
         "-j",
         help="Output cassette statistics as JSON to stdout.",
     ),
+    output_format: str = typer.Option(
+        "table",
+        "--format",
+        "-f",
+        help="Output format: table, json or csv.",
+        case_sensitive=False,
+    ),
 ) -> None:
-    """Calculate token savings, latency savings, and cost reductions achieved by replaying."""
+    """Token usage, estimated cost and latency percentiles recorded in one cassette."""
+    fmt = "json" if json_output else output_format.lower()
+    if fmt not in ("table", "json", "csv"):
+        raise typer.BadParameter("must be one of: table, json, csv", param_hint="--format")
     try:
         cassette = Cassette.load(cassette_path, verify_integrity=False)
     except Exception as exc:
         console.print(f"[bold red]Error loading cassette:[/] {exc}")
         sys.exit(1)
 
-    total_chars = 0
-    http_steps = 0
-    side_effect_steps = 0
+    data = usage_stats(cassette, cassette_path)
 
-    for entry in cassette.entries:
-        if entry.entry_type == "http" and entry.request and entry.response:
-            http_steps += 1
-            total_chars += len(entry.request.body) + len(entry.response.body)
-        elif entry.entry_type == "side_effect":
-            side_effect_steps += 1
+    if fmt == "json":
+        typer.echo(json.dumps(data, indent=2, default=str))
+        return
 
-    est_tokens = max(1, total_chars // 4)
-    # Estimate based on blend of Claude 3.5 Sonnet / GPT-4o pricing (~$10/M tokens)
-    est_dollars_saved = (est_tokens / 1_000_000) * 10.0
-    # Average live LLM network call takes ~1.8 seconds vs 0.001s replay
-    time_saved_seconds = http_steps * 1.8
-
-    if json_output:
-        data = {
-            "cassette": str(cassette_path),
-            "total_steps": len(cassette.entries),
-            "http_steps": http_steps,
-            "side_effect_steps": side_effect_steps,
-            "estimated_tokens_saved": est_tokens,
-            "estimated_cost_saved_usd": round(est_dollars_saved, 4),
-            "estimated_time_saved_seconds": round(time_saved_seconds, 2),
-            "metadata": cassette.metadata.model_dump() if cassette.metadata else None,
-        }
-        typer.echo(json.dumps(data, indent=2))
+    if fmt == "csv":
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow(
+            [
+                "model",
+                "calls",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+                "estimated_cost_usd",
+                "p50_ms",
+                "p95_ms",
+            ]
+        )
+        for row in data["models"]:
+            writer.writerow(
+                [
+                    row["model"],
+                    row["calls"],
+                    row["prompt_tokens"],
+                    row["completion_tokens"],
+                    row["total_tokens"],
+                    row["estimated_cost_usd"],
+                    "" if row["p50_ms"] is None else row["p50_ms"],
+                    "" if row["p95_ms"] is None else row["p95_ms"],
+                ]
+            )
+        latency = data["latency_ms"]
+        writer.writerow(
+            [
+                "TOTAL",
+                data["calls"],
+                data["prompt_tokens"],
+                data["completion_tokens"],
+                data["total_tokens"],
+                data["estimated_cost_usd"],
+                "" if latency["p50"] is None else latency["p50"],
+                "" if latency["p95"] is None else latency["p95"],
+            ]
+        )
         return
 
     stats_table = Table(
@@ -375,14 +404,42 @@ def stats(
     stats_table.add_column("Metric", style="cyan")
     stats_table.add_column("Value", style="bold yellow")
 
-    stats_table.add_row("Total Recorded Steps", str(len(cassette.entries)))
-    stats_table.add_row("HTTP LLM Calls Avoided", str(http_steps))
-    stats_table.add_row("Side-Effects Safely Stubbed", str(side_effect_steps))
-    stats_table.add_row("Estimated Tokens Saved", f"{est_tokens:,}")
-    stats_table.add_row("Estimated API Cost Saved (per test run)", f"${est_dollars_saved:.4f}")
-    stats_table.add_row("CI Pipeline Time Saved (per test run)", f"{time_saved_seconds:.1f}s")
-
+    stats_table.add_row("Total Recorded Steps", str(data["total_steps"]))
+    stats_table.add_row("HTTP LLM Calls", str(data["calls"]))
+    stats_table.add_row("Side-Effects Safely Stubbed", str(data["side_effect_steps"]))
+    stats_table.add_row(
+        "Prompt / Completion Tokens",
+        f"{data['prompt_tokens']:,} / {data['completion_tokens']:,}",
+    )
+    stats_table.add_row("Estimated API Cost", f"${data['estimated_cost_usd']:.4f}")
+    latency = data["latency_ms"]
+    p50_text = "-" if latency["p50"] is None else f"{latency['p50']:.1f}"
+    p95_text = "-" if latency["p95"] is None else f"{latency['p95']:.1f}"
+    stats_table.add_row("Latency p50 / p95", f"{p50_text} / {p95_text} ms")
+    stats_table.add_row("Estimated Tokens Saved", f"{data['estimated_tokens_saved']:,}")
+    stats_table.add_row(
+        "Estimated API Cost Saved (per test run)", f"${data['estimated_cost_saved_usd']:.4f}"
+    )
+    stats_table.add_row(
+        "CI Pipeline Time Saved (per test run)", f"{data['estimated_time_saved_seconds']:.1f}s"
+    )
     console.print(stats_table)
+
+    if data["models"]:
+        model_table = Table(title="Usage by model", show_header=True, header_style="bold cyan")
+        for column in ("Model", "Calls", "Prompt", "Completion", "Cost (USD)", "p50 ms", "p95 ms"):
+            model_table.add_column(column)
+        for row in data["models"]:
+            model_table.add_row(
+                row["model"],
+                str(row["calls"]),
+                f"{row['prompt_tokens']:,}",
+                f"{row['completion_tokens']:,}",
+                f"{row['estimated_cost_usd']:.6f}",
+                "-" if row["p50_ms"] is None else f"{row['p50_ms']:.1f}",
+                "-" if row["p95_ms"] is None else f"{row['p95_ms']:.1f}",
+            )
+        console.print(model_table)
 
 
 @app.command()
