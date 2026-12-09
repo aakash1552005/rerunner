@@ -23,6 +23,93 @@ from rerunner.cassette_ops import (
 from rerunner.config import find_pyproject
 
 
+def _percentile(values: list[float], pct: float) -> float | None:
+    """Nearest-rank percentile: the smallest sample at or above `pct` percent."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(0, math.ceil(pct / 100.0 * len(ordered)) - 1)
+    return round(ordered[min(rank, len(ordered) - 1)], 3)
+
+
+def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]:
+    """Usage, cost and latency for one cassette, in the shape `stats --format` prints.
+
+    Tokens and cost are read from each response body and grouped by model, so two
+    providers in one cassette stay separate. Latency is the sum of a call's
+    recorded chunk delays; a call with no delays adds no latency sample. The
+    legacy `--json` keys are all still here: this only adds fields.
+    """
+    models: dict[str, dict[str, Any]] = {}
+    latencies: dict[str, list[float]] = {}
+    all_latencies: list[float] = []
+    total_chars = http_steps = side_effect_steps = 0
+    prompt_tokens = completion_tokens = total_tokens = 0
+    cost = 0.0
+    for entry in cassette.entries:
+        if entry.entry_type == "http" and entry.request and entry.response:
+            http_steps += 1
+            total_chars += len(entry.request.body) + len(entry.response.body)
+            usage = extract_detailed_tokens_from_body(entry.response.body)
+            model = extract_model_from_bodies(entry.request.body, entry.response.body) or "unknown"
+            row = models.setdefault(
+                model,
+                {
+                    "model": model,
+                    "calls": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                },
+            )
+            row["calls"] += 1
+            row["prompt_tokens"] += usage["prompt"]
+            row["completion_tokens"] += usage["completion"]
+            row["total_tokens"] += usage["total"]
+            prompt_tokens += usage["prompt"]
+            completion_tokens += usage["completion"]
+            total_tokens += usage["total"]
+            entry_cost = estimate_entry_cost_usd(
+                usage["prompt"], usage["completion"], usage["total"], model=model
+            )
+            row["estimated_cost_usd"] = round(row["estimated_cost_usd"] + entry_cost, 6)
+            cost += entry_cost
+            if entry.response.chunk_delays_ms:
+                latency = float(sum(entry.response.chunk_delays_ms))
+                if latency > 0:
+                    latencies.setdefault(model, []).append(latency)
+                    all_latencies.append(latency)
+        elif entry.entry_type == "side_effect":
+            side_effect_steps += 1
+    for row in models.values():
+        samples = latencies.get(row["model"], [])
+        row["p50_ms"] = _percentile(samples, 50)
+        row["p95_ms"] = _percentile(samples, 95)
+    estimated_tokens = max(1, total_chars // 4)
+    return {
+        "cassette": str(cassette_path),
+        "total_steps": len(cassette.entries),
+        "http_steps": http_steps,
+        "side_effect_steps": side_effect_steps,
+        "calls": http_steps,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "estimated_cost_usd": round(cost, 6),
+        "latency_ms": {
+            "p50": _percentile(all_latencies, 50),
+            "p95": _percentile(all_latencies, 95),
+            "samples": len(all_latencies),
+        },
+        "models": sorted(models.values(), key=lambda row: (-row["calls"], row["model"])),
+        "estimated_tokens_saved": estimated_tokens,
+        "estimated_cost_saved_usd": round((estimated_tokens / 1_000_000) * 10.0, 4),
+        "estimated_time_saved_seconds": round(http_steps * 1.8, 2),
+        "metadata": cassette.metadata.model_dump() if cassette.metadata else None,
+    }
+
+
 def generate_cost_html_report(
     cassette_count: int,
     total_steps: int,
