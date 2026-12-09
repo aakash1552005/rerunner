@@ -24,8 +24,8 @@ from rerunner.transport import CassetteTransport
 if TYPE_CHECKING:
     pass
 
-SessionMode = Literal["auto", "record", "replay", "fork"]
-ResolvedMode = Literal["record", "replay", "fork"]
+SessionMode = Literal["auto", "record", "record-missing", "replay", "fork"]
+ResolvedMode = Literal["record", "record-missing", "replay", "fork"]
 
 
 class CassetteMissingError(CassetteError, FileNotFoundError):
@@ -67,7 +67,7 @@ class SessionContext:
 class Session:
     """Universal flight recorder session manager supporting sync and async context managers.
 
-    Supports 'auto', 'record', 'replay', and 'fork' modes with optional RERUNNER_MODE environment override.
+    Supports 'auto', 'record', 'record-missing', 'replay', and 'fork' modes with an optional RERUNNER_MODE override.
     """
 
     def __init__(
@@ -93,6 +93,7 @@ class Session:
         self.pii_redactor = pii_redactor
         self.semantic_threshold = semantic_threshold
         self.embedding_fn = embedding_fn
+        self._existing_cassette_is_empty = False
 
         self.effective_mode: ResolvedMode = "record"
         self.transport: CassetteTransport
@@ -118,16 +119,18 @@ class Session:
 
         backend = get_storage_backend(self.cassette_uri)
         exists_and_non_empty = False
+        self._existing_cassette_is_empty = False
         if backend.exists(self.cassette_uri):
             try:
                 raw = backend.read_bytes(self.cassette_uri)
                 exists_and_non_empty = len(raw.strip()) > 0
+                self._existing_cassette_is_empty = not exists_and_non_empty
             except Exception:
                 exists_and_non_empty = False
 
         if mode_str == "auto":
             resolved: ResolvedMode = "replay" if exists_and_non_empty else "record"
-        elif mode_str in ("record", "replay", "fork"):
+        elif mode_str in ("record", "record-missing", "replay", "fork"):
             resolved = mode_str  # type: ignore[assignment]
         else:
             raise ValueError(f"Invalid rerunner mode: {mode_str}")
@@ -142,7 +145,10 @@ class Session:
     def _setup_session(self) -> None:
         self.effective_mode = self._resolve_mode()
 
-        if self.effective_mode in ("replay", "fork") and cassette_exists(self.cassette_uri):
+        should_load_existing = cassette_exists(self.cassette_uri) and not (
+            self.effective_mode == "record-missing" and self._existing_cassette_is_empty
+        )
+        if self.effective_mode in ("replay", "record-missing", "fork") and should_load_existing:
             self.cassette = Cassette.load(self.cassette_uri)
             if self.effective_mode == "fork" and self.fork_step is not None:
                 self.cassette.truncate_after_step(self.fork_step)
@@ -187,7 +193,7 @@ class Session:
             reset_active_session(self._patch_token)
             self._patch_token = None
 
-        if self.effective_mode in ("record", "fork") and (
+        if self.effective_mode in ("record", "record-missing", "fork") and (
             self.cassette.entries or not cassette_exists(self.cassette_uri)
         ):
             self.cassette.save()

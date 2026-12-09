@@ -55,6 +55,16 @@ def test_openai_agent_offline():
         assert response.status == "success"
 ```
 
+### Updating existing cassettes
+
+When a test adds a new agent interaction, use `record-missing` to replay existing requests and send only cache misses to the live provider. New responses are appended to the cassette when the session ends:
+
+```bash
+pytest --rerunner-record-missing
+```
+
+The equivalent mode option is `pytest --rerunner-mode=record-missing`. This mode makes live provider calls for uncached requests, so run it with the required credentials and account for any provider charges. Existing cassette entries still replay without network access.
+
 ---
 
 ## 3. Streaming SSE Token Replay

@@ -26,7 +26,7 @@ from rerunner.sanitizer import (
     sanitize_headers,
     sanitize_url,
 )
-from rerunner.storage import cassette_exists, resolve_cassette_ref
+from rerunner.storage import cassette_exists, get_storage_backend, resolve_cassette_ref
 
 
 def _is_event_stream(headers: httpx.Headers) -> bool:
@@ -202,7 +202,7 @@ class CassetteTransport(httpx.BaseTransport):
     def __init__(
         self,
         cassette_path: Path | str,
-        mode: Literal["record", "replay", "fork"] = "replay",
+        mode: Literal["record", "record-missing", "replay", "fork"] = "replay",
         fork_step: int | None = None,
         real_transport: httpx.BaseTransport | None = None,
         chunk_delay_ms: int = 0,
@@ -232,7 +232,14 @@ class CassetteTransport(httpx.BaseTransport):
 
         if cassette is not None:
             self.cassette = cassette
-        elif self.mode in ("replay", "fork") and cassette_exists(self.cassette_uri):
+        elif (
+            self.mode in ("replay", "record-missing", "fork")
+            and cassette_exists(self.cassette_uri)
+            and not (
+                self.mode == "record-missing"
+                and not get_storage_backend(self.cassette_uri).read_bytes(self.cassette_uri).strip()
+            )
+        ):
             self.cassette = Cassette.load(self.cassette_uri)
             if self.mode == "fork" and self.fork_step is not None:
                 self.cassette.truncate_after_step(self.fork_step)
@@ -259,12 +266,16 @@ class CassetteTransport(httpx.BaseTransport):
         )
 
         # Decide whether to replay from cassette or hit live network
-        should_replay = self.mode == "replay" or (
+        should_replay = self.mode in ("replay", "record-missing") or (
             self.mode == "fork" and self.fork_step is not None and current_step <= self.fork_step
         )
 
         if should_replay:
-            if not self.cassette.entries and not cassette_exists(self.cassette_uri):
+            if (
+                self.mode != "record-missing"
+                and not self.cassette.entries
+                and not cassette_exists(self.cassette_uri)
+            ):
                 raise FileNotFoundError(
                     f"Cassette file not found in replay mode: {self.cassette_uri}"
                 )
@@ -279,32 +290,33 @@ class CassetteTransport(httpx.BaseTransport):
                 embedding_fn=self.embedding_fn,
             )
             if match is None or match.response is None:
-                raise CassetteError(
-                    f"[Step {current_step}] No cassette match found in replay mode for "
-                    f"{request.method} {request.url} (key: {request_key[:12]}...)"
-                )
+                if self.mode != "record-missing":
+                    raise CassetteError(
+                        f"[Step {current_step}] No cassette match found in replay mode for "
+                        f"{request.method} {request.url} (key: {request_key[:12]}...)"
+                    )
+            else:
+                # Replay streaming chunks if response was recorded as stream
+                if match.response.is_streaming:
+                    return httpx.Response(
+                        status_code=match.response.status_code,
+                        headers=match.response.headers,
+                        stream=_ReplayByteStream(
+                            [chunk.encode("utf-8") for chunk in match.response.chunks],
+                            chunk_delay_ms=self.chunk_delay_ms,
+                            chunk_delays_ms=match.response.chunk_delays_ms,
+                            terminal_stream_fault=match.response.terminal_stream_fault,
+                        ),
+                        request=request,
+                    )
 
-            # Replay streaming chunks if response was recorded as stream
-            if match.response.is_streaming:
+                # Standard buffered response replay
                 return httpx.Response(
                     status_code=match.response.status_code,
                     headers=match.response.headers,
-                    stream=_ReplayByteStream(
-                        [chunk.encode("utf-8") for chunk in match.response.chunks],
-                        chunk_delay_ms=self.chunk_delay_ms,
-                        chunk_delays_ms=match.response.chunk_delays_ms,
-                        terminal_stream_fault=match.response.terminal_stream_fault,
-                    ),
+                    content=match.response.body.encode("utf-8"),
                     request=request,
                 )
-
-            # Standard buffered response replay
-            return httpx.Response(
-                status_code=match.response.status_code,
-                headers=match.response.headers,
-                content=match.response.body.encode("utf-8"),
-                request=request,
-            )
 
         # LIVE EXECUTION (Record or Fork after fork_step)
         real_response = self.real_transport.handle_request(request)

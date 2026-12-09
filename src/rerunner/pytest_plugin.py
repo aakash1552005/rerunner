@@ -30,11 +30,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Record new cassettes instead of replaying existing ones",
     )
     group.addoption(
+        "--rerunner-record-missing",
+        action="store_true",
+        default=False,
+        help="Replay recorded requests and record only cassette misses",
+    )
+    group.addoption(
         "--rerunner-mode",
         action="store",
-        choices=("auto", "record", "replay", "fork"),
+        choices=("auto", "record", "record-missing", "replay", "fork"),
         default=None,
-        help="Override Rerunner session mode for marked tests and fixtures (auto|record|replay|fork)",
+        help="Override Rerunner session mode for marked tests and fixtures",
     )
     group.addoption(
         "--rerunner-summary",
@@ -48,7 +54,7 @@ def pytest_configure(config: pytest.Config) -> None:
     """Register custom markers."""
     config.addinivalue_line(
         "markers",
-        "rerunner(cassette, mode='auto', auto_patch=True): Record or replay HTTP calls via Rerunner",
+        "rerunner(cassette, mode='auto', auto_patch=True): Record, replay, or update HTTP cassettes via Rerunner",
     )
 
 
@@ -89,14 +95,17 @@ def _resolve_pytest_cassette_and_mode(
 
     cli_mode = request.config.getoption("--rerunner-mode", None)
     is_record_mode = bool(request.config.getoption("--rerunner-record", False))
+    is_record_missing_mode = bool(request.config.getoption("--rerunner-record-missing", False))
     marker = request.node.get_closest_marker("rerunner")
     marker_mode = marker.kwargs.get("mode") if marker else None
 
-    if cli_mode in ("auto", "record", "replay", "fork"):
+    if cli_mode in ("auto", "record", "record-missing", "replay", "fork"):
         raw_mode = cli_mode
+    elif is_record_missing_mode:
+        raw_mode = "record-missing"
     elif is_record_mode:
         raw_mode = "record"
-    elif marker_mode in ("auto", "record", "replay", "fork"):
+    elif marker_mode in ("auto", "record", "record-missing", "replay", "fork"):
         raw_mode = marker_mode
     else:
         raw_mode = "auto"
@@ -145,8 +154,8 @@ def rerunner_transport(
 
     cassette_path, mode_val, _ = _resolve_pytest_cassette_and_mode(request)
     # CassetteTransport does not accept 'auto'; default standalone fixture to 'replay' unless recorded
-    transport_mode: Literal["record", "replay", "fork"] = (
-        "record" if mode_val == "record" else ("fork" if mode_val == "fork" else "replay")
+    transport_mode: Literal["record", "record-missing", "replay", "fork"] = (
+        "replay" if mode_val == "auto" else mode_val
     )
 
     transport = CassetteTransport(cassette_path=cassette_path, mode=transport_mode)
