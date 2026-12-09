@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from importlib.util import find_spec
 
 import pytest
 import httpx
@@ -19,6 +20,11 @@ from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
 from rerunner.matcher import compute_request_key
 from rerunner.transport import CassetteTransport
 from rerunner.sanitizer import Pseudonymizer, sanitize_string
+
+# `EmailStr` needs the optional `email-validator` package. Keep this module
+# importable without the dev extra: the fixture address is plain text here.
+if find_spec("email_validator") is None:
+    EmailStr = str
 
 runner = CliRunner(env={"COLUMNS": "200"})
 
