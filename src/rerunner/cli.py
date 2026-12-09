@@ -501,20 +501,20 @@ def export_eval(
         sys.exit(1)
 
 
-@app.command()
-def doctor(
-    cassette_paths: list[Path] | None = typer.Argument(
-        None, help="Optional cassette files to audit for integrity and unredacted secrets."
-    ),
-    summary_only: bool = typer.Option(
-        False,
-        "--summary-only",
-        "-s",
-        help="Print only aggregate cassette verification results.",
-    ),
-) -> None:
-    """Diagnose the environment, or audit supplied cassettes for integrity and secrets."""
-    if summary_only and cassette_paths:
+def _snapshot_cassette_mtimes(paths: list[Path]) -> dict[Path, float]:
+    """Return a mapping of existing cassette paths to their modification times."""
+    snapshot: dict[Path, float] = {}
+    for p in paths:
+        try:
+            snapshot[p] = p.stat().st_mtime
+        except OSError:
+            snapshot[p] = -1.0
+    return snapshot
+
+
+def _run_doctor_audit(cassette_paths: list[Path], summary_only: bool) -> int:
+    """Run doctor cassette audit and return exit code (0 on pass, 1 on failure)."""
+    if summary_only:
         failures = 0
         compromised = 0
         for cassette_path in cassette_paths:
@@ -537,24 +537,88 @@ def doctor(
         summary.add_row("Failed", str(failures))
         summary.add_row("Compromised", str(compromised))
         console.print(summary)
+        return 1 if failures else 0
 
-        if failures:
+    failures = 0
+    for cassette_path in cassette_paths:
+        console.print(f"[bold cyan]Auditing cassette:[/] {cassette_path}")
+        try:
+            verify(cassette_path=cassette_path, strict_security=True)
+        except SystemExit as exc:
+            if exc.code != 0:
+                failures += 1
+    if failures:
+        console.print(f"[bold red]Cassette audit failed for {failures} file(s).[/]")
+        return 1
+    console.print(f"[bold green]Cassette audit passed for {len(cassette_paths)} file(s).[/]")
+    return 0
+
+
+def _watch_doctor(
+    cassette_paths: list[Path],
+    summary_only: bool,
+    interval: float = 1.0,
+    max_polls: int | None = None,
+) -> None:
+    """Watch cassette files for changes and re-run `doctor` audits."""
+    import time
+
+    console.print(
+        f"[bold cyan]Watching {len(cassette_paths)} cassette(s) every {interval:.1f}s "
+        "(Ctrl+C to stop)...[/]"
+    )
+    last_mtimes = _snapshot_cassette_mtimes(cassette_paths)
+    _run_doctor_audit(cassette_paths, summary_only)
+
+    polls = 0
+    try:
+        while max_polls is None or polls < max_polls:
+            time.sleep(interval)
+            polls += 1
+            current_mtimes = _snapshot_cassette_mtimes(cassette_paths)
+            if current_mtimes != last_mtimes:
+                last_mtimes = current_mtimes
+                console.print("[bold yellow]Change detected — re-running cassette audit...[/]")
+                _run_doctor_audit(cassette_paths, summary_only)
+    except KeyboardInterrupt:
+        console.print("[dim]Stopped watching.[/]")
+
+
+@app.command()
+def doctor(
+    cassette_paths: list[Path] | None = typer.Argument(
+        None, help="Optional cassette files to audit for integrity and unredacted secrets."
+    ),
+    summary_only: bool = typer.Option(
+        False,
+        "--summary-only",
+        "-s",
+        help="Print only aggregate cassette verification results.",
+    ),
+    watch: bool = typer.Option(
+        False,
+        "--watch",
+        "-w",
+        help="Watch supplied cassette files and re-run audits on modification.",
+    ),
+    interval: float = typer.Option(
+        1.0,
+        "--interval",
+        help="Polling interval in seconds when --watch is enabled.",
+    ),
+) -> None:
+    """Diagnose the environment, or audit supplied cassettes for integrity and secrets."""
+    if watch:
+        if not cassette_paths:
+            console.print("[bold red]--watch requires at least one cassette path.[/]")
             raise typer.Exit(code=1)
+        _watch_doctor(cassette_paths, summary_only=summary_only, interval=interval)
         return
 
     if cassette_paths:
-        failures = 0
-        for cassette_path in cassette_paths:
-            console.print(f"[bold cyan]Auditing cassette:[/] {cassette_path}")
-            try:
-                verify(cassette_path=cassette_path, strict_security=True)
-            except SystemExit as exc:
-                if exc.code != 0:
-                    failures += 1
-        if failures:
-            console.print(f"[bold red]Cassette audit failed for {failures} file(s).[/]")
-            raise typer.Exit(code=1)
-        console.print(f"[bold green]Cassette audit passed for {len(cassette_paths)} file(s).[/]")
+        exit_code = _run_doctor_audit(cassette_paths, summary_only=summary_only)
+        if exit_code:
+            raise typer.Exit(code=exit_code)
         return
 
     table = Table(title="🩺 Rerunner System Diagnostic", show_header=True, header_style="bold cyan")
