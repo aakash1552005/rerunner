@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.10](https://github.com/aakash1552005/rerunner/compare/v0.3.9...v0.3.10) (2026-12-13)
+
+
+### Features
+
+* **cli:** add --watch mode to rerunner doctor ([#194](https://github.com/aakash1552005/rerunner/issues/194)) ([769c919](https://github.com/aakash1552005/rerunner/commit/769c91930431387d1378955a56911653582d6712))
+* **cli:** add filter and split commands for large cassettes ([#209](https://github.com/aakash1552005/rerunner/issues/209)) ([9eb7a53](https://github.com/aakash1552005/rerunner/commit/9eb7a53bd12eb313f1b5be284a6e07c999862810))
+* **cli:** add shell completion script generator for bash, zsh, fish, and powershell ([#193](https://github.com/aakash1552005/rerunner/issues/193)) ([c856815](https://github.com/aakash1552005/rerunner/commit/c85681537817af1f5cee077fa6373bbec0d26165))
+* **cli:** add table, json and csv output to stats ([#197](https://github.com/aakash1552005/rerunner/issues/197)) ([#206](https://github.com/aakash1552005/rerunner/issues/206)) ([6e7693f](https://github.com/aakash1552005/rerunner/commit/6e7693f751a1445e211973f88bc543e841e5e317))
+* **fuzz:** add deterministic cassette fault injection and terminal stream aborts ([#190](https://github.com/aakash1552005/rerunner/issues/190)) ([2757129](https://github.com/aakash1552005/rerunner/commit/2757129cab9cc1ccc5a8549146237f4f2e8c6b31))
+* **integrations:** add LlamaIndex record and replay wrappers ([#210](https://github.com/aakash1552005/rerunner/issues/210)) ([389a6b4](https://github.com/aakash1552005/rerunner/commit/389a6b4a189241fbf1f34ad322a769a26f1c881f))
+* **pytest:** add strict-order cassette replay flag ([#211](https://github.com/aakash1552005/rerunner/issues/211)) ([a34f2c4](https://github.com/aakash1552005/rerunner/commit/a34f2c4e88963642c1535b54235491e7566bcdbb))
+
+
+### Bug Fixes
+
+* **ci:** replace Bandit B101 asserts in llamaindex and set COLUMNS=200 in stats test ([#212](https://github.com/aakash1552005/rerunner/issues/212)) ([c99c9b7](https://github.com/aakash1552005/rerunner/commit/c99c9b7d9ae0bfe01380fb7f220e216cd6bd4f38))
+* **ci:** replace pull_request_target github-script in pr-readiness workflow ([#205](https://github.com/aakash1552005/rerunner/issues/205)) ([4e5eaec](https://github.com/aakash1552005/rerunner/commit/4e5eaecc0f113a8e34c827a21e8f49acdbb3d295))
+
+
+### Documentation
+
+* add CI caching and cassette migration guide ([#208](https://github.com/aakash1552005/rerunner/issues/208)) ([5dff782](https://github.com/aakash1552005/rerunner/commit/5dff7824e6486a56dc4bd6edeb1b25975fb5668e))
+
 ## [0.3.9](https://github.com/aakash1552005/rerunner/compare/v0.3.8...v0.3.9) (2026-12-04)
 
 
