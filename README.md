@@ -387,6 +387,89 @@ handler = RerunnerCallbackHandler("cassettes/langchain_callbacks.jsonl", mode="r
 graph.invoke({"input": "research quantum computing"}, config={"callbacks": [handler]})
 ```
 
+#### LlamaIndex query engines, retrievers, and agents
+
+The workflow wrappers support **llama-index-core 0.14.26** (the range
+`>=0.14.26,<0.14.27`). They record and replay model and embedding requests sent
+through the injected HTTPX clients. The engine or retriever runs normally on replay, so
+you can regression-test retrieval and response synthesis offline. The existing
+`LlamaIndexRerunnerHandler` remains available for callback event counting.
+
+Pass a builder so the SDK objects can receive the scoped clients through their public
+constructors. The OpenAI example and provider tests use
+`llama-index-llms-openai==0.9.1` and `llama-index-embeddings-openai==0.8.0`.
+A preconfigured index can supply its persisted nodes or local vector store to the builder.
+
+```python
+from llama_index.core import VectorStoreIndex
+from llama_index.embeddings.openai import OpenAIEmbedding
+from llama_index.llms.openai import OpenAI
+
+from rerunner.integrations import wrap_llamaindex_query_engine
+
+
+def build_engine(clients):
+    embedder = OpenAIEmbedding(http_client=clients.sync)
+    model = OpenAI(model="gpt-4o-mini", http_client=clients.sync)
+    return VectorStoreIndex(nodes, embed_model=embedder).as_query_engine(llm=model)
+
+
+with wrap_llamaindex_query_engine(build_engine, "rag.jsonl", mode="record") as engine:
+    recorded = engine.query("What is in the knowledge base?")
+
+with wrap_llamaindex_query_engine(build_engine, "rag.jsonl", mode="replay") as engine:
+    replayed = engine.query("What is in the knowledge base?")
+```
+
+Use `wrap_llamaindex_retriever` with a builder returning a retriever and call
+`retrieve()` or `aretrieve()`. For async calls, use `async with` and inject
+`clients.async_client` via the provider's `async_http_client` argument. Consume
+responses and streams within the scope. Tests can provide `httpx.MockTransport` via
+`transport` and `async_transport`. For offline runs, make the tokenizer vocabulary
+available locally before starting the scope.
+
+`wrap_llamaindex_agent` accepts a builder returning a fresh `FunctionAgent` or
+`ReActAgent` with statically registered tools. Use `async with` and call
+`await wrapped.run(user_msg)`. An HTTP or tool replay miss raises
+`LlamaIndexReplayError` before the wrapper returns an agent result, even when
+LlamaIndex catches the original error. Tool bodies and tool callbacks are skipped
+during replay. Tool inputs must be JSON-compatible. For an agent with tools, pass the
+same `tool_fingerprint_key` of exactly 32 cryptographically random bytes when recording
+and replaying. Keep it in your test secret store, separately from the cassette. Tool
+entries store an HMAC-SHA256 fingerprint without raw arguments or the key. Credential
+fields are excluded from the fingerprint so configured tool credentials can rotate.
+Changing the fingerprint key requires re-recording, as do older unkeyed agent cassettes.
+The replayed output omits `ToolOutput.raw_input` and preserves its content blocks
+and JSON-compatible raw values, a raw SDK content block, or a list of raw SDK content
+blocks. Pass tool credentials through `FunctionTool.partial_params` or closures and
+keep them out of model prompts and tool schemas. Keep credentials out of tool results,
+exceptions, and logs too. Output scrubbing is best-effort. In stored tool results,
+the wrapper redacts recognized fields in structured data. In text, including exception
+messages, it applies the cassette sanitizer and replaces literal string credentials
+it can see in configured tool arguments. These checks can miss opaque or transformed
+credentials, numeric credentials echoed under ordinary field names, and credentials
+held only in closures. Tool code and SDK instrumentation can emit their own logs
+outside the wrapper's control.
+
+HTTP-backed agent recording supports buffered OpenAI-compatible Chat Completions
+responses through the injected clients. Set `streaming=False` on the agent. Recording
+stops before saving model responses with recognized credential fields in tool arguments,
+malformed arguments, or arguments that the cassette sanitizer would change. At tool
+dispatch, both HTTP-backed and in-process models are blocked from supplying recognized
+credential fields before their arguments are combined with configured tool parameters.
+The check covers nested fields regardless of value type. A secret supplied under an
+ordinary input name is indistinguishable from ordinary model data.
+
+Supported scopes are local cassettes in explicit record or replay mode. Use a
+separate cassette path for each concurrent recording. Dynamic tool
+retrievers, custom agent subclasses, multi-agent workflows, context-aware tools,
+custom ReAct output parsers, and custom structured-output callbacks are rejected.
+The agent wrapper exposes the awaited SDK result. Workflow event streams are outside
+this interface. Recording covers the
+injected provider clients and registered tool calls. Other network I/O, such as
+calls by a remote vector store or a provider that uses a different client, is outside
+the replay scope.
+
 ---
 
 ## ⚡ Official GitHub Action
