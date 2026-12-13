@@ -74,6 +74,24 @@ def test_pytest_rerunner_transport_respects_mode_flag(pytester: pytest.Pytester)
     assert result.ret == 0
 
 
+@pytest.mark.parametrize("flag", ["--rerunner-mode=record-missing", "--rerunner-record-missing"])
+def test_pytest_record_missing_mode_flags(flag: str, pytester: pytest.Pytester) -> None:
+    cassette_path = Path(pytester.path) / "record_missing.jsonl"
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="auto")
+        def test_record_missing_mode(rerunner_session, rerunner_transport):
+            assert rerunner_session.mode == "record-missing"
+            assert rerunner_transport.mode == "record-missing"
+        """
+    )
+
+    result = pytester.runpytest(flag)
+    assert result.ret == 0
+
+
 def _make_dummy_entry(step: int, text: str) -> CassetteEntry:
     req_body = json.dumps({"query": text})
     url = "https://api.example.com/data"
