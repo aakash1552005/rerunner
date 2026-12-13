@@ -214,3 +214,399 @@ def test_pytest_sessionfinish_hook_executes_on_controller(pytester: pytest.Pytes
     assert len(loaded.entries) == 2
     assert not shard0.exists()
     assert not shard1.exists()
+
+
+def _write_http_cassette(path: Path, entries: list[CassetteEntry]) -> None:
+    cassette = Cassette(path)
+    for entry in entries:
+        cassette.append(entry)
+    cassette.save()
+
+
+def test_pytest_help_exposes_strict_order_flag(pytester: pytest.Pytester) -> None:
+    result = pytester.runpytest("--help")
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(["*--rerunner-strict-order*"])
+
+
+def test_strict_order_passes_in_order_and_sequential_repeats(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "in_order.jsonl"
+    entry1 = _make_dummy_entry(1, "first")
+    entry2 = _make_dummy_entry(2, "first")
+    assert entry2.response is not None
+    entry2.response.body = json.dumps({"result": "ack_first_second_call"})
+    entry3 = _make_dummy_entry(3, "second")
+    _write_http_cassette(cassette_path, [entry1, entry2, entry3])
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        def test_replay_in_order():
+            r1 = httpx.post("https://api.example.com/data", json={{"query": "first"}})
+            r2 = httpx.post("https://api.example.com/data", json={{"query": "first"}})
+            r3 = httpx.post("https://api.example.com/data", json={{"query": "second"}})
+            assert r1.json()["result"] == "ack_first"
+            assert r2.json()["result"] == "ack_first_second_call"
+            assert r3.json()["result"] == "ack_second"
+        """
+    )
+
+    result = pytester.runpytest("--rerunner-strict-order")
+    assert result.ret == 0
+
+
+def test_strict_order_rejects_out_of_order_and_allows_without_flag(
+    pytester: pytest.Pytester,
+) -> None:
+    cassette_path = pytester.path / "out_of_order.jsonl"
+    _write_http_cassette(
+        cassette_path,
+        [_make_dummy_entry(1, "first"), _make_dummy_entry(2, "second")],
+    )
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        def test_replay_swapped():
+            r1 = httpx.post("https://api.example.com/data", json={{"query": "second"}})
+            r2 = httpx.post("https://api.example.com/data", json={{"query": "first"}})
+            assert r1.json()["result"] == "ack_second"
+            assert r2.json()["result"] == "ack_first"
+        """
+    )
+
+    # Backward compatibility: default non-strict mode passes out-of-order
+    default_res = pytester.runpytest()
+    assert default_res.ret == 0
+
+    # Strict order fails on call #1 with expected vs actual diagnostics
+    strict_res = pytester.runpytest("--rerunner-strict-order")
+    assert strict_res.ret != 0
+    output = strict_res.stdout.str() + strict_res.stderr.str()
+    exp_key = compute_request_key("POST", "https://api.example.com/data", '{"query":"first"}')[:12]
+    act_key = compute_request_key("POST", "https://api.example.com/data", '{"query":"second"}')[:12]
+    assert "CassetteError: Strict-order replay mismatch at HTTP call #1:" in output
+    assert (
+        "expected recorded HTTP call #1 (step 1) POST https://api.example.com/<path omitted>"
+        in output
+    )
+    assert f"body=<json object: 1 key, 18 bytes> (key={exp_key}...)" in output
+    assert (
+        f"got actual POST https://api.example.com/<path omitted> "
+        f"body=<json object: 1 key, 18 bytes> (key={act_key}...)"
+    ) in output
+
+
+def test_strict_order_prevents_interleaved_skip_ahead(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "interleaved.jsonl"
+    _write_http_cassette(
+        cassette_path,
+        [
+            _make_dummy_entry(1, "alpha"),
+            _make_dummy_entry(2, "beta"),
+            _make_dummy_entry(3, "alpha"),
+        ],
+    )
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        def test_interleaved_skip():
+            r1 = httpx.post("https://api.example.com/data", json={{"query": "alpha"}})
+            assert r1.json()["result"] == "ack_alpha"
+            # Attempting 'alpha' again must NOT skip over 'beta' at call #2
+            httpx.post("https://api.example.com/data", json={{"query": "alpha"}})
+        """
+    )
+
+    # Without strict order, 'alpha' skips 'beta' and matches step 3
+    assert pytester.runpytest().ret == 0
+
+    strict_res = pytester.runpytest("--rerunner-strict-order")
+    assert strict_res.ret != 0
+    output = strict_res.stdout.str() + strict_res.stderr.str()
+    exp_key = compute_request_key("POST", "https://api.example.com/data", '{"query":"beta"}')[:12]
+    act_key = compute_request_key("POST", "https://api.example.com/data", '{"query":"alpha"}')[:12]
+    assert "CassetteError: Strict-order replay mismatch at HTTP call #2:" in output
+    assert (
+        "expected recorded HTTP call #2 (step 2) POST https://api.example.com/<path omitted>"
+        in output
+    )
+    assert f"body=<json object: 1 key, 17 bytes> (key={exp_key}...)" in output
+    assert (
+        f"got actual POST https://api.example.com/<path omitted> "
+        f"body=<json object: 1 key, 17 bytes> (key={act_key}...)"
+    ) in output
+
+
+def test_strict_order_fails_on_exhausted_cassette(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "exhausted.jsonl"
+    _write_http_cassette(cassette_path, [_make_dummy_entry(1, "only_one")])
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        def test_exhausted():
+            httpx.post("https://api.example.com/data", json={{"query": "only_one"}})
+            httpx.post("https://api.example.com/data", json={{"query": "extra_call"}})
+        """
+    )
+
+    strict_res = pytester.runpytest("--rerunner-strict-order")
+    assert strict_res.ret != 0
+    output = strict_res.stdout.str() + strict_res.stderr.str()
+    assert (
+        "CassetteError: Strict-order replay failed: cassette exhausted at HTTP call #2 "
+        "(recorded HTTP calls: 1)."
+    ) in output
+    assert (
+        "Actual: POST https://api.example.com/<path omitted> body=<json object: 1 key, 22 bytes>"
+        in output
+    )
+
+
+def test_strict_order_standalone_fixtures_and_isolation(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "fixtures.jsonl"
+    _write_http_cassette(
+        cassette_path,
+        [_make_dummy_entry(1, "first"), _make_dummy_entry(2, "second")],
+    )
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay", auto_patch=False)
+        def test_standalone_transport_fails_out_of_order(rerunner_transport):
+            with httpx.Client(transport=rerunner_transport) as client:
+                client.post("https://api.example.com/data", json={{"query": "second"}})
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay", auto_patch=False)
+        def test_standalone_session_succeeds_in_order(rerunner_session):
+            client = rerunner_session.get_client()
+            r1 = client.post("https://api.example.com/data", json={{"query": "first"}})
+            r2 = client.post("https://api.example.com/data", json={{"query": "second"}})
+            assert r1.json()["result"] == "ack_first"
+            assert r2.json()["result"] == "ack_second"
+        """
+    )
+
+    res = pytester.runpytest("--rerunner-strict-order")
+    assert res.ret != 0
+    res.stdout.fnmatch_lines(["*1 failed, 1 passed*"])
+    assert "Strict-order replay mismatch at HTTP call #1" in res.stdout.str()
+
+
+def test_strict_order_async_and_mixed_sync_async(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "mixed.jsonl"
+    _write_http_cassette(
+        cassette_path,
+        [
+            _make_dummy_entry(1, "sync_first"),
+            _make_dummy_entry(2, "async_second"),
+            _make_dummy_entry(3, "sync_third"),
+        ],
+    )
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.asyncio
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        async def test_mixed_in_order():
+            r1 = httpx.post("https://api.example.com/data", json={{"query": "sync_first"}})
+            async with httpx.AsyncClient() as ac:
+                r2 = await ac.post("https://api.example.com/data", json={{"query": "async_second"}})
+            r3 = httpx.post("https://api.example.com/data", json={{"query": "sync_third"}})
+            assert r1.json()["result"] == "ack_sync_first"
+            assert r2.json()["result"] == "ack_async_second"
+            assert r3.json()["result"] == "ack_sync_third"
+
+        @pytest.mark.asyncio
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        async def test_async_out_of_order():
+            async with httpx.AsyncClient() as ac:
+                await ac.post("https://api.example.com/data", json={{"query": "async_second"}})
+        """
+    )
+
+    res = pytester.runpytest("--rerunner-strict-order")
+    assert res.ret != 0
+    res.stdout.fnmatch_lines(["*1 failed, 1 passed*"])
+    assert "Strict-order replay mismatch at HTTP call #1" in res.stdout.str()
+
+
+def test_strict_order_non_http_entries_do_not_interfere(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "mixed_types.jsonl"
+    _write_http_cassette(
+        cassette_path,
+        [
+            _make_dummy_entry(1, "http_one"),
+            CassetteEntry(
+                step=2,
+                entry_type="tool",
+                side_effect_name="lookup_user",
+                side_effect_args=["u1"],
+                side_effect_result={"ok": True},
+            ),
+            _make_dummy_entry(3, "http_two"),
+        ],
+    )
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        def test_skips_non_http():
+            r1 = httpx.post("https://api.example.com/data", json={{"query": "http_one"}})
+            r2 = httpx.post("https://api.example.com/data", json={{"query": "http_two"}})
+            assert r1.json()["result"] == "ack_http_one"
+            assert r2.json()["result"] == "ack_http_two"
+        """
+    )
+
+    res = pytester.runpytest("--rerunner-strict-order")
+    assert res.ret == 0
+
+
+def test_strict_order_mismatch_diagnostics_redact_secrets(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "redact_diag.jsonl"
+    expected_entry = _make_dummy_entry(1, "expected_safe")
+    assert expected_entry.request is not None
+    expected_entry.request.url = "https://api.example.com/data\x1b[31m\r\nInjected"
+    _write_http_cassette(cassette_path, [expected_entry])
+
+    fake_google_key = "AIzaSy" + "B1234567890abcdefghijklmnopqrstuv"
+    fake_bearer = "sk-" + "abcdefghijklmnopqrstuvwxyz1234567890"
+    fake_password = "super-secret-password-999"
+    fake_userinfo = "alice:topsecretpass@"
+    fake_fragment = "secret_token=frag999"
+    fake_refresh = "raw_refresh_tok_abc123"
+    fake_path_secret = "ordinary_route_secret_444"
+    fake_query_name = "secret_param_name_333"
+    fake_model_secret = "secret_model_tok_888"
+    fake_plain_secret = "opaque_vendor_tok_987654321"
+    fake_malformed_secret = "malformed_json_secret_555"
+    fake_ordinary_secret = "ordinary_field_secret_777"
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+        from rerunner import CassetteError
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        @pytest.mark.parametrize(
+            ("url", "headers", "content", "expected_fragments"),
+            [
+                (
+                    "https://{fake_userinfo}api.example.com/v1/{fake_path_secret}"
+                    "?{fake_query_name}={fake_refresh}&passwd=pw999#{fake_fragment}",
+                    {{"Authorization": "Bearer {fake_bearer}", "Cookie": "sid=cookie_secret_1"}},
+                    b'{{"custom_note":"{fake_ordinary_secret}","model":"{fake_model_secret}","messages":[{{"role":"user","content":"hi"}}]}}',
+                    (
+                        "https://api.example.com/<path omitted>?<query omitted>",
+                        "<json object: 3 keys, messages=1,",
+                    ),
+                ),
+                (
+                    "https://api.example.com/data",
+                    {{}},
+                    b"{fake_plain_secret}",
+                    ("https://api.example.com/<path omitted>", "<non-json body omitted,"),
+                ),
+                (
+                    "https://api.example.com/data",
+                    {{}},
+                    b'{{"password": "{fake_malformed_secret}"',
+                    ("https://api.example.com/<path omitted>", "<non-json body omitted,"),
+                ),
+            ],
+        )
+        def test_secret_redaction_in_error(url, headers, content, expected_fragments):
+            with pytest.raises(CassetteError) as exc_info:
+                httpx.post(url, headers=headers, content=content)
+            msg = str(exc_info.value)
+            assert "Strict-order replay mismatch at HTTP call #1" in msg
+            for fragment in expected_fragments:
+                assert fragment in msg
+            for leaked in (
+                {fake_google_key!r},
+                {fake_bearer!r},
+                {fake_password!r},
+                "topsecretpass",
+                "frag999",
+                {fake_refresh!r},
+                "pw999",
+                "cookie_secret_1",
+                {fake_path_secret!r},
+                {fake_query_name!r},
+                {fake_model_secret!r},
+                {fake_plain_secret!r},
+                {fake_malformed_secret!r},
+                {fake_ordinary_secret!r},
+                "custom_note",
+                "expected_safe",
+                "\\x1b",
+                "[31m",
+                "\\r",
+                "\\n",
+                "Injected",
+            ):
+                assert leaked not in msg
+        """
+    )
+
+    res = pytester.runpytest("--rerunner-strict-order")
+    assert res.ret == 0
+
+
+def test_strict_order_flag_in_record_and_auto_modes(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "auto_mode.jsonl"
+    _write_http_cassette(
+        cassette_path,
+        [_make_dummy_entry(1, "first"), _make_dummy_entry(2, "second")],
+    )
+    record_cassette = pytester.path / "recorded_mode.jsonl"
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+        from rerunner import CassetteError
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="auto")
+        def test_auto_existing_replays_strict():
+            with pytest.raises(CassetteError, match="Strict-order replay mismatch at HTTP call #1"):
+                httpx.post("https://api.example.com/data", json={{"query": "second"}})
+
+        @pytest.mark.rerunner(cassette={str(record_cassette)!r}, mode="record")
+        def test_record_mode_ignores_strict_order_and_records(rerunner_session):
+            rerunner_session.transport.real_transport = httpx.MockTransport(
+                lambda req: httpx.Response(200, json={{"ok": True}})
+            )
+            r = httpx.post("https://api.example.com/data", json={{"query": "new_call"}})
+            assert r.status_code == 200
+        """
+    )
+
+    res = pytester.runpytest("--rerunner-strict-order")
+    assert res.ret == 0
+    assert record_cassette.exists()
