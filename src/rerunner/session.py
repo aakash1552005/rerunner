@@ -50,6 +50,7 @@ class SessionContext:
                 fork_step=transport.fork_step,
                 cassette=transport.cassette,
                 pii_redactor=transport.pii_redactor,
+                strict_order=getattr(transport, "strict_order", False),
             )
         )
         self.cassette = transport.cassette
@@ -82,6 +83,7 @@ class Session:
         pii_redactor: PiiRedactor | None = None,
         semantic_threshold: float = 0.80,
         embedding_fn: Callable[[str], list[float]] | None = None,
+        strict_order: bool = False,
     ) -> None:
         self.cassette_path, self.cassette_uri = resolve_cassette_ref(cassette_path)
         self.requested_mode = mode
@@ -93,6 +95,7 @@ class Session:
         self.pii_redactor = pii_redactor
         self.semantic_threshold = semantic_threshold
         self.embedding_fn = embedding_fn
+        self.strict_order = strict_order
 
         self.effective_mode: ResolvedMode = "record"
         self.transport: CassetteTransport
@@ -160,6 +163,7 @@ class Session:
             pii_redactor=self.pii_redactor,
             semantic_threshold=self.semantic_threshold,
             embedding_fn=self.embedding_fn,
+            strict_order=self.strict_order,
         )
 
         self.async_transport = AsyncCassetteTransport(
@@ -173,6 +177,7 @@ class Session:
             pii_redactor=self.pii_redactor,
             semantic_threshold=self.semantic_threshold,
             embedding_fn=self.embedding_fn,
+            strict_order=self.strict_order,
         )
 
         self._cassette_token = set_active_cassette(

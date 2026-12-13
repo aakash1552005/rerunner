@@ -205,3 +205,240 @@ def test_cassette_zstd_missing_dependency_raises_error(
     dummy_zst.write_bytes(b"dummy")
     with pytest.raises(CassetteError, match="zstandard is required"):
         Cassette.load(dummy_zst)
+
+
+def test_strict_order_cursor_invariants_non_consuming_and_mismatch_recovery(
+    tmp_path: Path,
+) -> None:
+    """Verify consume=False, non-consumption on mismatch, attempt indexing, and reset_cursors."""
+    cassette = Cassette(tmp_path / "strict_unit.jsonl")
+    cassette.append(make_http_entry(step=1, request_key="key-a"))
+    cassette.append(
+        CassetteEntry(step=2, entry_type="tool", side_effect_name="noop_tool", side_effect_args=[])
+    )
+    cassette.append(make_http_entry(step=3, request_key="key-b"))
+
+    # Non-consuming peek does not advance cursor or attempt counter
+    assert (
+        cassette.find_http_match("key-a", consume=False, strict_order=True) == cassette.entries[0]
+    )
+    assert (
+        cassette.find_http_match("key-a", consume=False, strict_order=True) == cassette.entries[0]
+    )
+
+    # Non-consuming mismatch does not consume or bump attempt counter
+    with pytest.raises(CassetteError, match=r"HTTP call #1.*expected recorded HTTP call #1"):
+        cassette.find_http_match("key-b", consume=False, strict_order=True)
+
+    # Consuming match advances to next HTTP entry (skipping tool at index 1)
+    assert cassette.find_http_match("key-a", consume=True, strict_order=True) == cassette.entries[0]
+
+    # Consuming mismatch does NOT consume key-b, but increments attempt index (#2 -> #3)
+    with pytest.raises(
+        CassetteError,
+        match=r"HTTP call #2.*expected recorded HTTP call #2 \(step 3\)",
+    ):
+        cassette.find_http_match("key-wrong", consume=True, strict_order=True)
+
+    # Retrying expected key-b now succeeds at attempt #3
+    assert cassette.find_http_match("key-b", consume=True, strict_order=True) == cassette.entries[2]
+
+    # Explicit step lookup still works regardless of cursor
+    assert cassette.find_http_match("key-a", step=1, strict_order=True) == cassette.entries[0]
+
+    # Exhausted cassette reports clear attempt count and total recorded HTTP calls
+    with pytest.raises(
+        CassetteError, match=r"cassette exhausted at HTTP call #4 \(recorded HTTP calls: 2\)"
+    ):
+        cassette.find_http_match("key-a", consume=True, strict_order=True)
+
+    # reset_cursors restores strict-order cursor and attempt counter
+    cassette.reset_cursors()
+    assert cassette.find_http_match("key-a", consume=True, strict_order=True) == cassette.entries[0]
+
+
+def test_strict_order_preserves_semantic_and_key_matching_and_bounds_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Strict order applies existing matching rules only to the next entry and bounds diagnostics."""
+    from rerunner.matcher import compute_request_key
+
+    cassette = Cassette(tmp_path / "strict_semantic.jsonl")
+    url = "https://api.openai.com/v1/chat/completions"
+    body1 = json.dumps({"messages": [{"role": "user", "content": "Extract customer sentiment"}]})
+    body2 = json.dumps({"messages": [{"role": "user", "content": "Summarize quarterly report"}]})
+    cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            request=RecordedRequest(
+                method="POST",
+                url=url,
+                body=body1,
+                request_key=compute_request_key("POST", url, body1),
+            ),
+            response=RecordedResponse(status_code=200, body="{}"),
+        )
+    )
+    cassette.append(
+        CassetteEntry(
+            step=2,
+            entry_type="http",
+            request=RecordedRequest(
+                method="POST",
+                url=url,
+                body=body2,
+                request_key=compute_request_key("POST", url, body2),
+            ),
+            response=RecordedResponse(status_code=200, body="{}"),
+        )
+    )
+
+    # Under semantic strategy, step 2's body must NOT skip step 1 even if semantically valid later
+    with pytest.raises(CassetteError, match="expected recorded HTTP call #1"):
+        cassette.find_http_match(
+            "non-matching-key",
+            strategy="semantic",
+            incoming_method="POST",
+            incoming_url=url,
+            incoming_body=body2,
+            strict_order=True,
+        )
+
+    # Tweaked prompt matching step 1 succeeds under semantic strategy
+    tweaked_body1 = json.dumps(
+        {"messages": [{"role": "user", "content": "Please extract customer sentiment"}]}
+    )
+    matched = cassette.find_http_match(
+        "non-matching-key",
+        strategy="semantic",
+        incoming_method="POST",
+        incoming_url=url,
+        incoming_body=tweaked_body1,
+        strict_order=True,
+    )
+    assert matched == cassette.entries[0]
+
+    # Non-JSON bodies omit raw content cleanly and malformed URLs do not mask CassetteError
+    huge_body = "secret_like_payload_" + ("x" * 1000)
+    with pytest.raises(
+        CassetteError,
+        match=r"<malformed-url> body=<non-json body omitted, 1020 bytes>",
+    ) as exc_info:
+        cassette.find_http_match(
+            "non-matching-key",
+            strategy="strict",
+            incoming_method="POST",
+            incoming_url="http://[::1",
+            incoming_body=huge_body,
+            strict_order=True,
+        )
+    assert "secret_like_payload_" not in str(exc_info.value)
+
+    # Deeply nested JSON does not raise RecursionError or mask CassetteError
+    deep_json = ("[" * 2000) + ("]" * 2000)
+    with pytest.raises(
+        CassetteError,
+        match=r"body=<(?:json array: 1 items|non-json body omitted), 4000 bytes>",
+    ):
+        cassette.find_http_match(
+            "non-matching-key",
+            strategy="strict",
+            incoming_method="POST",
+            incoming_url=url,
+            incoming_body=deep_json,
+            strict_order=True,
+        )
+
+    def _raise_recursion(_raw: str) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("rerunner.cassette.json.loads", _raise_recursion)
+    with pytest.raises(
+        CassetteError,
+        match=r"body=<non-json body omitted, 4000 bytes>",
+    ):
+        cassette.find_http_match(
+            "non-matching-key",
+            strategy="strict",
+            incoming_method="POST",
+            incoming_url=url,
+            incoming_body=deep_json,
+            strict_order=True,
+        )
+
+
+def test_strict_order_preserves_content_fuzzy_key_semantics_and_pii_redactor(
+    tmp_path: Path,
+) -> None:
+    """Content/fuzzy retain exact request_key equality and diagnostics apply pii_redactor."""
+    from rerunner.matcher import compute_request_key
+
+    class _MarkerRedactor:
+        def redact(self, text: str) -> str:
+            return text.replace("ticket-7781", "[REDACTED_TICKET]")
+
+    url = "https://ticket-7781.example.com/tickets/ticket-7781?secret_q=ticket-7781"
+    strict_body = '{"timestamp": "2026-01-01T00:00:00Z", "model": "gpt-ticket-7781", "q": "hi"}'
+    tweaked_body = '{"timestamp": "2026-12-13T00:00:00Z", "model": "gpt-ticket-7781", "q": "hi"}'
+
+    cassette = Cassette(tmp_path / "strict_strategies.jsonl")
+    cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            request=RecordedRequest(
+                method="POST",
+                url=url,
+                body=strict_body,
+                request_key=compute_request_key("POST", url, strict_body, strategy="strict"),
+            ),
+            response=RecordedResponse(status_code=200, body="{}"),
+        )
+    )
+
+    # Strict-recorded key does NOT broaden under content/fuzzy (matches HEAD find_http_match)
+    for strategy in ("content", "fuzzy"):
+        incoming_key = compute_request_key("POST", url, tweaked_body, strategy=strategy)
+        with pytest.raises(CassetteError) as exc_info:
+            cassette.find_http_match(
+                incoming_key,
+                strategy=strategy,
+                incoming_method="POST",
+                incoming_url=url,
+                incoming_body=tweaked_body,
+                strict_order=True,
+                pii_redactor=_MarkerRedactor(),
+            )
+        msg = str(exc_info.value)
+        assert "ticket-7781" not in msg
+        assert "https://[REDACTED_TICKET].example.com/<path omitted>?<query omitted>" in msg
+        assert "gpt-" not in msg
+        assert "secret_q" not in msg
+
+    # Cassette recorded with fuzzy key matches fuzzy replay under strict_order=True
+    fuzzy_cassette = Cassette(tmp_path / "fuzzy_key.jsonl")
+    fuzzy_key = compute_request_key("POST", url, strict_body, strategy="fuzzy")
+    fuzzy_cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            request=RecordedRequest(
+                method="POST", url=url, body=strict_body, request_key=fuzzy_key
+            ),
+            response=RecordedResponse(status_code=200, body="{}"),
+        )
+    )
+    incoming_fuzzy = compute_request_key("POST", url, tweaked_body, strategy="fuzzy")
+    assert (
+        fuzzy_cassette.find_http_match(
+            incoming_fuzzy,
+            strategy="fuzzy",
+            incoming_method="POST",
+            incoming_url=url,
+            incoming_body=tweaked_body,
+            strict_order=True,
+        )
+        == fuzzy_cassette.entries[0]
+    )

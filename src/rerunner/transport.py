@@ -212,6 +212,7 @@ class CassetteTransport(httpx.BaseTransport):
         pii_redactor: PiiRedactor | None = None,
         semantic_threshold: float = 0.80,
         embedding_fn: Callable[[str], list[float]] | None = None,
+        strict_order: bool = False,
     ) -> None:
         if chunk_delay_ms < 0:
             raise ValueError("chunk_delay_ms must be non-negative")
@@ -226,6 +227,7 @@ class CassetteTransport(httpx.BaseTransport):
         self.pii_redactor = pii_redactor
         self.semantic_threshold = semantic_threshold
         self.embedding_fn = embedding_fn
+        self.strict_order = strict_order
         self._step_lock = threading.Lock()
         self._step_counter = 0
         self._active_recording_streams: list[_RecordingSyncByteStream] = []
@@ -277,6 +279,8 @@ class CassetteTransport(httpx.BaseTransport):
                 incoming_body=body_bytes,
                 semantic_threshold=self.semantic_threshold,
                 embedding_fn=self.embedding_fn,
+                strict_order=self.strict_order,
+                pii_redactor=self.pii_redactor,
             )
             if match is None or match.response is None:
                 raise CassetteError(

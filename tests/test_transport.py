@@ -172,3 +172,91 @@ def test_sync_record_keeps_records_whose_keys_sanitize_alike(temp_cassette_path:
     with httpx.Client(transport=replay_transport) as client:
         users = client.get("https://api.example.test/users").json()["users"]
     assert users == {"[REDACTED_EMAIL]": {"id": 1}, "[REDACTED_EMAIL]#2": {"id": 2}}
+
+
+def test_sync_transport_strict_order_enforces_fifo_and_fork_boundary(
+    temp_cassette_path: Path,
+) -> None:
+    """CassetteTransport(strict_order=True) enforces FIFO during replay and fork replay prefix."""
+    from rerunner.cassette import CassetteError
+
+    call_idx = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        return httpx.Response(200, json={"call": call_idx, "path": request.url.path})
+
+    mock = httpx.MockTransport(handler)
+    rec = CassetteTransport(cassette_path=temp_cassette_path, mode="record", real_transport=mock)
+    with httpx.Client(transport=rec) as client:
+        client.get("https://api.example.test/first")
+        client.get("https://api.example.test/second")
+    assert call_idx == 2
+
+    # Out-of-order fails
+    strict_play = CassetteTransport(
+        cassette_path=temp_cassette_path, mode="replay", strict_order=True
+    )
+    with (
+        httpx.Client(transport=strict_play) as client,
+        pytest.raises(CassetteError, match="expected recorded HTTP call #1"),
+    ):
+        client.get("https://api.example.test/second")
+
+    # Fork at step 1 replays step 1 in strict FIFO order, then runs step 2 live
+    strict_fork = CassetteTransport(
+        cassette_path=temp_cassette_path,
+        mode="fork",
+        fork_step=1,
+        real_transport=mock,
+        strict_order=True,
+    )
+    with httpx.Client(transport=strict_fork) as client:
+        r1 = client.get("https://api.example.test/first")
+        assert r1.json()["call"] == 1
+        assert call_idx == 2
+        r2 = client.get("https://api.example.test/new_live")
+        assert r2.json()["call"] == 3
+        assert call_idx == 3
+
+
+@pytest.mark.asyncio
+async def test_async_transport_strict_order_enforces_fifo(temp_cassette_path: Path) -> None:
+    """AsyncCassetteTransport(strict_order=True) enforces FIFO order and fails on mismatch."""
+    from rerunner.cassette import CassetteError
+
+    call_idx = 0
+
+    async def async_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        call_idx += 1
+        return httpx.Response(200, json={"call": call_idx, "path": request.url.path})
+
+    rec = AsyncCassetteTransport(
+        cassette_path=temp_cassette_path,
+        mode="record",
+        real_transport=httpx.MockTransport(async_handler),
+    )
+    async with httpx.AsyncClient(transport=rec) as client:
+        await client.get("https://api.example.test/first")
+        await client.get("https://api.example.test/second")
+    assert call_idx == 2
+
+    # In-order succeeds
+    play_ok = AsyncCassetteTransport(
+        cassette_path=temp_cassette_path, mode="replay", strict_order=True
+    )
+    async with httpx.AsyncClient(transport=play_ok) as client:
+        r1 = await client.get("https://api.example.test/first")
+        r2 = await client.get("https://api.example.test/second")
+        assert r1.json()["call"] == 1
+        assert r2.json()["call"] == 2
+
+    # Out-of-order fails
+    play_bad = AsyncCassetteTransport(
+        cassette_path=temp_cassette_path, mode="replay", strict_order=True
+    )
+    async with httpx.AsyncClient(transport=play_bad) as client:
+        with pytest.raises(CassetteError, match="Strict-order replay mismatch at HTTP call #1"):
+            await client.get("https://api.example.test/second")

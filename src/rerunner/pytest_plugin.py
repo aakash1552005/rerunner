@@ -42,6 +42,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Generate and append savings summary to $GITHUB_STEP_SUMMARY after the test run",
     )
+    group.addoption(
+        "--rerunner-strict-order",
+        action="store_true",
+        default=False,
+        help="Enforce sequential FIFO matching order for recorded HTTP interactions during replay",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -127,7 +133,13 @@ def _rerunner_marker_autouse(
         return
 
     cassette_path, mode_val, auto_patch = _resolve_pytest_cassette_and_mode(request)
-    with Session(cassette_path=cassette_path, mode=mode_val, auto_patch=auto_patch):
+    strict_order = bool(request.config.getoption("--rerunner-strict-order", False))
+    with Session(
+        cassette_path=cassette_path,
+        mode=mode_val,
+        auto_patch=auto_patch,
+        strict_order=strict_order,
+    ):
         yield
 
 
@@ -144,12 +156,17 @@ def rerunner_transport(
         return
 
     cassette_path, mode_val, _ = _resolve_pytest_cassette_and_mode(request)
+    strict_order = bool(request.config.getoption("--rerunner-strict-order", False))
     # CassetteTransport does not accept 'auto'; default standalone fixture to 'replay' unless recorded
     transport_mode: Literal["record", "replay", "fork"] = (
         "record" if mode_val == "record" else ("fork" if mode_val == "fork" else "replay")
     )
 
-    transport = CassetteTransport(cassette_path=cassette_path, mode=transport_mode)
+    transport = CassetteTransport(
+        cassette_path=cassette_path,
+        mode=transport_mode,
+        strict_order=strict_order,
+    )
     yield transport
     transport.close()
 
@@ -167,7 +184,13 @@ def rerunner_session(
         return
 
     cassette_path, mode_val, auto_patch = _resolve_pytest_cassette_and_mode(request)
-    with Session(cassette_path=cassette_path, mode=mode_val, auto_patch=auto_patch) as session:
+    strict_order = bool(request.config.getoption("--rerunner-strict-order", False))
+    with Session(
+        cassette_path=cassette_path,
+        mode=mode_val,
+        auto_patch=auto_patch,
+        strict_order=strict_order,
+    ) as session:
         yield session
 
 
