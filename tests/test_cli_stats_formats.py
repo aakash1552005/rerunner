@@ -13,7 +13,7 @@ from rerunner.cassette import Cassette
 from rerunner.cli import app
 from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
 
-runner = CliRunner()
+runner = CliRunner(env={"COLUMNS": "200"})
 
 
 def _http(

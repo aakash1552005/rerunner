@@ -268,7 +268,8 @@ class _WorkflowScope(Generic[T]):
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        assert self._sync_scope is not None
+        if self._sync_scope is None:
+            raise RuntimeError("Sync scope was not entered.")
         scope, self._sync_scope = self._sync_scope, None
         scope.__exit__(exc_type, exc_value, traceback)
 
@@ -284,7 +285,8 @@ class _WorkflowScope(Generic[T]):
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        assert self._async_scope is not None
+        if self._async_scope is None:
+            raise RuntimeError("Async scope was not entered.")
         scope, self._async_scope = self._async_scope, None
         await scope.__aexit__(exc_type, exc_value, traceback)
 
