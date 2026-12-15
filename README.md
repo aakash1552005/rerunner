@@ -146,6 +146,25 @@ Explore standalone, ready-to-run cookbooks in the [`examples/`](examples/) direc
 | **[`02_anthropic_sse_streaming.py`](examples/02_anthropic_sse_streaming.py)** | Anthropic Claude SDK | Token-by-token Server-Sent Events (SSE) streaming replay with configurable latency pacing. |
 | **[`03_mcp_sqlite_replayer.py`](examples/03_mcp_sqlite_replayer.py)** | Model Context Protocol | Deterministic MCP tool invocation record/replay without starting database servers. |
 | **[`04_chaos_fault_injection.py`](examples/04_chaos_fault_injection.py)** | Chaos Engineering | Simulating upstream HTTP 429 rate limits, exponential backoff, and agent model fallback. |
+| **[`05_before_after_visual_demo.py`](examples/05_before_after_visual_demo.py)** | **Visual Before vs After Demo** | Self-contained live vs air-gapped replay demo generating interactive HTML dashboards (`--open`). |
+
+### 🎬 Visual "Before vs After" Live Demo (1 Command, $0 API Key)
+
+Run a complete side-by-side live proof in seconds showing what changes when an AI billing agent runs **before** vs **after** Rerunner:
+
+```bash
+# Terminal Before vs After table + generates 3 offline HTML dashboards
+uv run python examples/05_before_after_visual_demo.py
+
+# Same demo + opens the interactive Chrome dashboard automatically
+uv run python examples/05_before_after_visual_demo.py --open
+```
+
+The demo runs a 4-step support agent (HTTP `429` retry + `200` completion + `@side_effect` refund write) and proves locally:
+- **Speed & Air-Gapped CI:** Live simulated network RTT drops from hundreds of milliseconds (`3` HTTP calls) down to milliseconds (`0` outbound network calls, enforced by an offline failing transport).
+- **Zero Side-Effect Mutations:** Live mode records `1` database write via `@side_effect`; replay executes **`0` database writes** and raises `SideEffectError` (fail-closed) for unrecorded tools.
+- **Secret Scrubbing & Tamper Detection:** Strips `Authorization: Bearer` headers and masks emails into `[REDACTED_EMAIL]` (`0` leaks under strict audit), compresses JSONL to `.zst`, and proves a single tampered line triggers `CassetteError`.
+- **Interactive Browser Dashboards (Zero CDN):** Writes `before_after_demo.html`, `flight_trace.html`, and `cost_report.html` for visual inspection.
 
 ---
 
