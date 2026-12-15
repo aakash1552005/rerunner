@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.12](https://github.com/aakash1552005/rerunner/compare/v0.3.11...v0.3.12) (2026-12-15)
+
+
+### Documentation
+
+* **examples:** add visual Before vs After live demo and README guide ([f2ba7db](https://github.com/aakash1552005/rerunner/commit/f2ba7dba8d94d62962a4849874db685a4ab1997a))
+
 ## [0.3.11](https://github.com/aakash1552005/rerunner/compare/v0.3.10...v0.3.11) (2026-12-15)
 
 
