@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.11](https://github.com/aakash1552005/rerunner/compare/v0.3.10...v0.3.11) (2026-12-15)
+
+
+### Bug Fixes
+
+* record and replay the official Gemini SDK client offline ([#189](https://github.com/aakash1552005/rerunner/issues/189)) ([54b0376](https://github.com/aakash1552005/rerunner/commit/54b0376747baa68cf1373922230e2b36d4a2e99a))
+
 ## [0.3.10](https://github.com/aakash1552005/rerunner/compare/v0.3.9...v0.3.10) (2026-12-13)
 
 
