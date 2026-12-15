@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 import httpx
 from rerunner.async_transport import AsyncCassetteTransport
 from rerunner.transport import CassetteTransport
@@ -20,8 +20,23 @@ def wrap_google_genai(
     """Attach a Rerunner CassetteTransport to an existing Google GenAI or Vertex AI client instance.
 
     Works with both the modern `google-genai` SDK and custom HTTP-based Gemini clients.
-    Supports both synchronous and asynchronous client interfaces (e.g. client.aio).
+    Supports the HTTPX-backed sync and async interfaces (e.g. client.aio).
+    To use async recording with an SDK configured for aiohttp, construct the
+    SDK client with an explicit HTTPX async client in its HTTP options.
     """
+    api_client = getattr(client, "_api_client", None)
+    sync_http = getattr(api_client, "_httpx_client", None)
+    async_http = getattr(api_client, "_async_httpx_client", None)
+    if isinstance(sync_http, httpx.Client) and isinstance(async_http, httpx.AsyncClient):
+        # Modern google-genai keeps both HTTPX clients on its API client.
+        # Share the cassette so a call from either interface is persisted.
+        from rerunner.integrations.base import HTTPXAdapter
+
+        HTTPXAdapter.wrap(sync_http, cassette_path, mode, fork_step)
+        sync_cassette = cast("CassetteTransport", sync_http._transport).cassette
+        HTTPXAdapter.wrap(async_http, cassette_path, mode, fork_step, cassette=sync_cassette)
+        return client
+
     sync_transport = CassetteTransport(cassette_path=cassette_path, mode=mode, fork_step=fork_step)
     async_transport = AsyncCassetteTransport(
         cassette_path=cassette_path, mode=mode, fork_step=fork_step
@@ -82,3 +97,4 @@ def wrap_google_genai(
 # Convenient alias for Vertex AI users
 wrap_vertexai = wrap_google_genai
 wrap_gemini = wrap_google_genai
+wrap_gemini_client = wrap_google_genai
