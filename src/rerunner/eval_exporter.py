@@ -134,12 +134,21 @@ def export_cassette_to_eval_format(
             output_records.append({"conversations": conversations})
 
         elif format_type == "huggingface":
-            # Extract last user query as instruction
-            last_user_msg = next(
-                (m["content"] for m in reversed(input_messages) if m["role"] == "user"), ""
+            # Extract last user query as instruction and keep only messages before it as context
+            last_user_idx = next(
+                (
+                    i
+                    for i in range(len(input_messages) - 1, -1, -1)
+                    if input_messages[i]["role"] == "user"
+                ),
+                None,
             )
-            # Context before last user message
-            context_msgs = [m for m in input_messages if m["content"] != last_user_msg]
+            if last_user_idx is not None:
+                last_user_msg = input_messages[last_user_idx]["content"]
+                context_msgs = input_messages[:last_user_idx]
+            else:
+                last_user_msg = ""
+                context_msgs = list(input_messages)
             context = "\n".join(f"{m['role']}: {m['content']}" for m in context_msgs)
 
             output_records.append(
