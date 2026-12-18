@@ -62,12 +62,9 @@ console = Console()
 
 def version_callback(value: bool) -> None:
     if value:
-        try:
-            import importlib.metadata
+        from rerunner._version import get_version
 
-            ver = importlib.metadata.version("rerunner")
-        except Exception:
-            ver = "0.2.1"
+        ver = get_version()
         console.print(f"[bold cyan]rerunner[/] version [bold green]{ver}[/]")
         raise typer.Exit()
 
