@@ -130,3 +130,57 @@ def test_cli_export_eval_command(tmp_path):
     assert res.exit_code == 0
     assert out_file.exists()
     assert "Successfully exported cassette to OPENAI eval format" in res.stdout
+
+
+def test_export_huggingface_preserves_repeated_user_turns_and_excludes_post_query(tmp_path):
+    cassette_file = tmp_path / "multiturn_cassette.jsonl"
+    cassette = Cassette(path=cassette_file)
+
+    req_body = json.dumps(
+        {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "Be concise."},
+                {"role": "user", "content": "continue"},
+                {"role": "assistant", "content": "Step 1 done."},
+                {"role": "user", "content": "continue"},
+                {"role": "tool", "content": "post-query tool output"},
+            ],
+        }
+    )
+    resp_body = json.dumps(
+        {
+            "id": "chatcmpl-multiturn",
+            "choices": [{"message": {"role": "assistant", "content": "Step 2 done."}}],
+        }
+    )
+
+    cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            timestamp=1700000001.0,
+            request=RecordedRequest(
+                method="POST",
+                url="https://api.openai.com/v1/chat/completions",
+                headers={"content-type": "application/json"},
+                body=req_body,
+            ),
+            response=RecordedResponse(
+                status_code=200,
+                headers={"content-type": "application/json"},
+                body=resp_body,
+            ),
+        )
+    )
+    cassette.save()
+
+    eval_output = tmp_path / "eval_hf_multiturn.jsonl"
+    summary = export_cassette_to_eval_format(cassette_file, eval_output, format_type="huggingface")
+
+    assert summary["exported_records"] == 1
+    rec = json.loads(eval_output.read_text(encoding="utf-8").strip())
+    assert rec["instruction"] == "continue"
+    assert rec["input"] == "system: Be concise.\nuser: continue\nassistant: Step 1 done."
+    assert "post-query tool output" not in rec["input"]
+    assert rec["output"] == "Step 2 done."
