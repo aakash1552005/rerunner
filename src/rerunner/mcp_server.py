@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import sys
 from collections.abc import Callable
@@ -29,11 +28,10 @@ JSONRPC_INTERNAL_ERROR = -32603
 
 
 def get_rerunner_version() -> str:
-    """Return installed package version or fallback string."""
-    try:
-        return importlib.metadata.version("rerunner")
-    except importlib.metadata.PackageNotFoundError:
-        return "0.3.1"
+    """Return installed package version or fallback from pyproject.toml."""
+    from rerunner._version import get_version
+
+    return get_version()
 
 
 _COMPARE_CASSETTES = {
