@@ -37,7 +37,12 @@ jobs:
           import sys
 
           author = os.environ.get("PR_AUTHOR", "").lower()
-          if author in {"dependabot[bot]", "renovate[bot]", "release-please[bot]"}:
+          if author in {
+              "dependabot[bot]",
+              "renovate[bot]",
+              "release-please[bot]",
+              "github-actions[bot]",
+          }:
               print(f"Skipping author readiness check for automation bot {author}.")
               sys.exit(0)
 
