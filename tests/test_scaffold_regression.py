@@ -61,7 +61,9 @@ def test_scaffold_non_replay_mode_uses_session_context_manager(tmp_path: Path) -
     result = scaffold_pytest_regression_code(cassette_path, test_name="auto_flow", mode="auto")
 
     code = result["pytest_code"]
-    assert f'with rerunner.Session("{str(cassette_path).replace(chr(92), "/")}", mode="auto"):' in code
+    assert (
+        f'with rerunner.Session("{str(cassette_path).replace(chr(92), "/")}", mode="auto"):' in code
+    )
 
     executable_code = code.replace(
         'raise NotImplementedError("Invoke your agent workflow here")',
