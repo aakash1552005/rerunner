@@ -40,7 +40,7 @@ jobs:
         run: rerunner doctor tests/cassettes/*.jsonl* --summary-only
 
       - name: Run pytest in strict offline replay mode
-        run: pytest --rerunner=none
+        run: pytest --rerunner-mode=replay
 ```
 
 ---
@@ -59,7 +59,7 @@ agent-tests:
   script:
     - pip install -e ".[dev]"
     - rerunner doctor tests/cassettes/*.jsonl* --summary-only
-    - pytest --rerunner=none
+    - pytest --rerunner-mode=replay
 ```
 
 ---
