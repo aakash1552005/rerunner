@@ -786,11 +786,11 @@ def scaffold_pytest_regression_code(
 
     code = (
         "import rerunner\n\n\n"
-        f'@rerunner.replay("{cassette_str}")\n'
         f"def {clean_name}() -> None:\n"
         '    """Deterministic regression test generated from recorded cassette."""\n'
-        "    # Replace the body below with your agent entry point call\n"
-        '    raise NotImplementedError("Invoke your agent workflow here")\n'
+        f'    with rerunner.replay("{cassette_str}"):\n'
+        "        # Replace the body below with your agent entry point call\n"
+        '        raise NotImplementedError("Invoke your agent workflow here")\n'
     )
     if mode != "replay":
         code = (
