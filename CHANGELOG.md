@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.13](https://github.com/aakash1552005/rerunner/compare/v0.3.12...v0.3.13) (2026-12-18)
+
+
+### Bug Fixes
+
+* **eval:** slice HuggingFace context by last user message index ([#231](https://github.com/aakash1552005/rerunner/issues/231)) ([078c9e5](https://github.com/aakash1552005/rerunner/commit/078c9e543e4c25b238373060df07f6aed16822f6))
+* **packaging:** derive __version__ from metadata and pyproject.toml ([#233](https://github.com/aakash1552005/rerunner/issues/233)) ([b1a6149](https://github.com/aakash1552005/rerunner/commit/b1a61493fefa5d80af1cc9647ca2be44cd616e7c))
+* **scaffold:** emit with rerunner.replay() context manager instead of decorator ([#232](https://github.com/aakash1552005/rerunner/issues/232)) ([26b801a](https://github.com/aakash1552005/rerunner/commit/26b801a92e530651ca08e7a8e296a5cec980debb))
+
 ## [0.3.12](https://github.com/aakash1552005/rerunner/compare/v0.3.11...v0.3.12) (2026-12-15)
 
 
