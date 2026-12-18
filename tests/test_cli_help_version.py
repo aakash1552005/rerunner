@@ -48,30 +48,33 @@ def test_cli_subcommands_help() -> None:
 
 
 def test_package_version_matches_pyproject() -> None:
-    """``rerunner.__version__`` matches ``pyproject.toml`` and installed metadata."""
+    """``rerunner.__version__`` and CLI/MCP helpers match ``pyproject.toml``."""
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
     pyproject_version = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"][
         "version"
     ]
     assert rerunner.__version__ == pyproject_version
-    assert importlib.metadata.version("rerunner") == pyproject_version
+    assert _version.get_version() == pyproject_version
+    assert get_rerunner_version() == pyproject_version
 
 
-def test_get_version_falls_back_to_pyproject_when_metadata_missing(
+def test_get_version_uses_metadata_and_fallback_without_pyproject(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """Version helpers fall back to ``pyproject.toml`` if package metadata is absent."""
-    pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    pyproject_version = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"][
-        "version"
-    ]
+    """Version helpers use distribution metadata when pyproject.toml is absent, then fallback."""
+    fake_pkg_file = tmp_path / "site-packages" / "rerunner" / "_version.py"
+    monkeypatch.setattr(_version, "__file__", str(fake_pkg_file))
+    monkeypatch.setattr(_version, "_dist_version", lambda _name: "9.9.9")
+    assert _version.get_version() == "9.9.9"
+    assert get_rerunner_version() == "9.9.9"
 
     def _raise_missing(_name: str) -> str:
         raise importlib.metadata.PackageNotFoundError(_name)
 
     monkeypatch.setattr(_version, "_dist_version", _raise_missing)
-    assert _version.get_version() == pyproject_version
-    assert get_rerunner_version() == pyproject_version
+    assert _version.get_version() == _version._FALLBACK_VERSION
+    assert get_rerunner_version() == _version._FALLBACK_VERSION
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert pyproject_version in result.output
+    assert _version._FALLBACK_VERSION in result.output
