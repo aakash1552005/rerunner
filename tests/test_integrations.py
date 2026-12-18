@@ -132,3 +132,19 @@ def test_wrap_bedrock_client(temp_cassette_path: Path) -> None:
     )
     assert mock_resp["usage"]["totalTokens"] == 30
     assert mock_resp["stopReason"] == "end_turn"
+
+
+def test_wrap_openai_clears_proxy_mounts_and_handles_none_timeout(
+    temp_cassette_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    client = DummyClient()
+    client._client = httpx.Client(timeout=None)
+    assert client._client._mounts
+
+    wrapped = wrap_openai(client, temp_cassette_path, mode="record")
+
+    assert wrapped._client._mounts == {}
+    assert wrapped._client._trust_env is False
+    assert wrapped._client.timeout.read is None

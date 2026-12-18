@@ -41,7 +41,7 @@ def wrap_openai(
 
     # Convert settings to string/standard primitives to guarantee compatibility across httpx versions
     old_client = getattr(client, "_client", None)
-    client_kwargs: dict[str, Any] = {"transport": transport}
+    client_kwargs: dict[str, Any] = {"transport": transport, "mounts": {}, "trust_env": False}
 
     if old_client is not None:
         raw_base_url = getattr(old_client, "base_url", None)
@@ -50,7 +50,8 @@ def wrap_openai(
 
         raw_timeout = getattr(old_client, "timeout", None)
         if raw_timeout is not None:
-            client_kwargs["timeout"] = float(getattr(raw_timeout, "read", 60.0))
+            raw_read = getattr(raw_timeout, "read", 60.0)
+            client_kwargs["timeout"] = float(raw_read) if raw_read is not None else None
 
         raw_headers = getattr(old_client, "headers", None)
         if raw_headers is not None:
