@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.14](https://github.com/aakash1552005/rerunner/compare/v0.3.13...v0.3.14) (2026-12-19)
+
+
+### Bug Fixes
+
+* **examples:** replay the agent flight and Anthropic stream from disk ([#238](https://github.com/aakash1552005/rerunner/issues/238)) ([6c92507](https://github.com/aakash1552005/rerunner/commit/6c925076b52dbf052c459c669b364b9050eeaf07))
+* **integrations:** clear proxy mounts and handle timeout=None in wrap_openai ([#235](https://github.com/aakash1552005/rerunner/issues/235)) ([bed1b0d](https://github.com/aakash1552005/rerunner/commit/bed1b0d8c8f3737eb4e2d67e741d06554531f34e))
+
+
+### Documentation
+
+* fix nonexistent CLI and pytest flags in docs ([#237](https://github.com/aakash1552005/rerunner/issues/237)) ([79b48f8](https://github.com/aakash1552005/rerunner/commit/79b48f88db70dd000fb44fd90f323154ec3d7a04))
+
 ## [0.3.13](https://github.com/aakash1552005/rerunner/compare/v0.3.12...v0.3.13) (2026-12-18)
 
 
