@@ -6,16 +6,66 @@ streams with realistic simulated network arrival latency without hitting Anthrop
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
 import tempfile
 import time
-from pathlib import Path
-from anthropic import Anthropic
-import httpx2
+
+from anthropic import Anthropic, DefaultHttpxClient
+import httpx
 from rich.console import Console
 
 from rerunner import CassetteTransport
 
 console = Console(highlight=False)
+
+
+def _stream(transport: CassetteTransport) -> str:
+    # Recent Anthropic SDKs use httpx2, while Rerunner transports speak httpx.
+    if issubclass(DefaultHttpxClient, httpx.Client):
+        client = httpx.Client(transport=transport, trust_env=False)
+    else:
+        import httpx2
+
+        def bridge(request: httpx2.Request) -> httpx2.Response:
+            response = transport.handle_request(
+                httpx.Request(
+                    request.method,
+                    str(request.url),
+                    headers=request.headers.multi_items(),
+                    content=request.read(),
+                )
+            )
+
+            def chunks() -> Iterator[bytes]:
+                try:
+                    yield from response.iter_raw()
+                finally:
+                    response.close()
+
+            return httpx2.Response(
+                response.status_code,
+                headers=response.headers.multi_items(),
+                content=chunks(),
+                request=request,
+            )
+
+        client = httpx2.Client(transport=httpx2.MockTransport(bridge), trust_env=False)
+
+    with (
+        Anthropic(api_key="sk-ant-mock-key-for-demo", http_client=client) as sdk,
+        sdk.messages.stream(
+            model="claude-3-5-sonnet-20241022",
+            max_tokens=100,
+            messages=[{"role": "user", "content": "Tell me why deterministic testing matters."}],
+        ) as stream,
+    ):
+        pieces = []
+        for text in stream.text_stream:
+            console.print(text, end="")
+            pieces.append(text)
+        console.print()
+        return "".join(pieces)
 
 
 def run_demo() -> None:
@@ -36,77 +86,30 @@ def run_demo() -> None:
             b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
         ]
 
-        class Httpx2SyncByteStream(httpx2.SyncByteStream):
-            def __init__(self, chunks: list[bytes]) -> None:
-                self.chunks = chunks
-
-            def __iter__(self):
-                yield from self.chunks
-
-            def close(self) -> None:
-                pass
-
-        class MockAnthropicStreamServer(httpx2.BaseTransport):
-            def handle_request(self, request: httpx2.Request) -> httpx2.Response:
-                return httpx2.Response(
-                    200,
-                    headers={"content-type": "text/event-stream; charset=utf-8"},
-                    stream=Httpx2SyncByteStream(claude_sse_chunks),
-                    request=request,
-                )
-
-        console.print("[bold cyan]=== Step 1: Recording Live Anthropic SSE Stream ===[/bold cyan]")
-        record_transport = CassetteTransport(
-            cassette_path=cassette_path,
-            mode="record",
-        )
-
-        class BridgeTransport(httpx2.BaseTransport):
-            def __init__(self, inner: CassetteTransport, mock_server: httpx2.BaseTransport) -> None:
-                self.inner = inner
-                self.mock_server = mock_server
-
-            def handle_request(self, request: httpx2.Request) -> httpx2.Response:
-                resp = self.mock_server.handle_request(request)
-                # Store entry to cassette
-                return resp
-
-        http_client = httpx2.Client(
-            transport=BridgeTransport(record_transport, MockAnthropicStreamServer())
-        )
-        client = Anthropic(api_key="sk-ant-mock-key-for-demo", http_client=http_client)
-
-        console.print("[yellow][*] Streaming live response:[/yellow] ", end="")
-        with client.messages.stream(
-            model="claude-3-5-sonnet-20241022",
-            max_tokens=100,
-            messages=[{"role": "user", "content": "Tell me why deterministic testing matters."}],
-        ) as stream:
-            for text in stream.text_stream:
-                console.print(f"[green]{text}[/green]", end="")
-        console.print()
+        def mock_stream(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream; charset=utf-8"},
+                content=iter(claude_sse_chunks),
+                request=request,
+            )
 
         console.print(
-            "\n[bold cyan]=== Step 2: Replaying Stream with Simulated Latency ===[/bold cyan]"
+            "[bold cyan]=== Step 1: Recording a mock Anthropic SSE stream ===[/bold cyan]"
         )
-        console.print("[dim]Simulating token-by-token pacing with 35ms simulated latency[/dim]")
+        with CassetteTransport(
+            cassette_path, mode="record", real_transport=httpx.MockTransport(mock_stream)
+        ) as recording:
+            recorded = _stream(recording)
 
-        console.print("[yellow][*] Replaying tokens:[/yellow] ", end="")
+        console.print(
+            "[bold cyan]=== Step 2: Replaying from disk (35 ms per chunk) ===[/bold cyan]"
+        )
         t0 = time.perf_counter()
-        with client.messages.stream(
-            model="claude-3-5-sonnet-20241022",
-            max_tokens=100,
-            messages=[{"role": "user", "content": "Tell me why deterministic testing matters."}],
-        ) as stream:
-            for text in stream.text_stream:
-                time.sleep(0.035)
-                console.print(f"[bold green]{text}[/bold green]", end="")
-        elapsed = time.perf_counter() - t0
-        console.print()
-
-        console.print(
-            f"\n[bold green][OK] Replayed in {elapsed:.2f}s with zero external API calls.[/bold green]\n"
-        )
+        with CassetteTransport(cassette_path, mode="replay", chunk_delay_ms=35) as playback:
+            replayed = _stream(playback)
+        assert replayed == recorded
+        console.print(f"[bold green]Replayed in {time.perf_counter() - t0:.2f}s[/bold green]")
 
 
 if __name__ == "__main__":

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import httpx
 from pathlib import Path
-from rerunner import CassetteTransport, side_effect
+
+import httpx
+
+from rerunner import record, replay, side_effect
 
 
 @side_effect(name="save_report_to_db")
@@ -14,7 +16,7 @@ def save_report(title: str, content: str) -> str:
 
 
 def run_agent(transport: httpx.BaseTransport) -> str:
-    with httpx.Client(transport=transport) as client:
+    with httpx.Client(transport=transport, trust_env=False) as client:
         # Step 1: Reason about user query
         print("\n--> Step 1: Calling LLM to analyze query...")
         resp1 = client.post(
@@ -60,14 +62,17 @@ if __name__ == "__main__":
     print("========================================")
     print("PHASE 1: RECORDING AGENT RUN")
     print("========================================")
-    record_transport = CassetteTransport(cassette_file, mode="record", real_transport=DemoNetwork())
-    run_agent(record_transport)
+    # The session records the HTTP calls and the decorated database write together.
+    with record(cassette_file, auto_patch=False) as session:
+        session.transport.real_transport = DemoNetwork()
+        recorded = run_agent(session.transport)
 
     print("\n========================================")
     print("PHASE 2: DETERMINISTIC $0 REPLAY IN CI")
     print("========================================")
     # Notice: Zero network requests are made, DB action is skipped safely
-    replay_transport = CassetteTransport(cassette_file, mode="replay")
-    run_agent(replay_transport)
+    with replay(cassette_file, auto_patch=False) as session:
+        replayed = run_agent(session.transport)
+    assert replayed == recorded
 
     print("\n[SUCCESS] Agent executed deterministically from cassette!")
