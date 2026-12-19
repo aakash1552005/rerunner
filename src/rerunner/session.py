@@ -17,7 +17,7 @@ from rerunner.config import config_mode
 from rerunner.matcher import MatchingStrategy
 from rerunner.patcher import ActiveSessionProtocol, reset_active_session, set_active_session
 from rerunner.sanitizer import PiiRedactor
-from rerunner.side_effects import reset_active_cassette, set_active_cassette
+from rerunner.side_effects import CassetteToken, reset_active_cassette, set_active_cassette
 from rerunner.storage import cassette_exists, get_storage_backend, resolve_cassette_ref
 from rerunner.transport import CassetteTransport
 
@@ -102,7 +102,7 @@ class Session:
         self.async_transport: AsyncCassetteTransport
         self.cassette: Cassette
 
-        self._cassette_token: contextvars.Token[Cassette | None] | None = None
+        self._cassette_token: CassetteToken | None = None
         self._patch_token: contextvars.Token[ActiveSessionProtocol | None] | None = None
 
     @property

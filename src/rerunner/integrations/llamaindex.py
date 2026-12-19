@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextvars
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import (
@@ -24,7 +23,7 @@ import httpx
 
 from rerunner.async_transport import AsyncCassetteTransport
 from rerunner.cassette import Cassette, CassetteError
-from rerunner.side_effects import reset_active_cassette, set_active_cassette
+from rerunner.side_effects import CassetteToken, reset_active_cassette, set_active_cassette
 from rerunner.transport import CassetteTransport
 
 if TYPE_CHECKING:
@@ -383,7 +382,7 @@ class LlamaIndexRerunnerHandler(BaseCallbackHandler):  # type: ignore[misc]
         self.mode = mode
         self.fork_step = fork_step
         self.event_count = 0
-        self._token: contextvars.Token[Cassette | None] | None = set_active_cassette(
+        self._token: CassetteToken | None = set_active_cassette(
             cassette_path, mode=mode, fork_step=fork_step
         )
 

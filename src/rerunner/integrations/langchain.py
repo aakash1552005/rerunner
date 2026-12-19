@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import contextvars
-from typing import TYPE_CHECKING, Any, Literal
-from rerunner.side_effects import reset_active_cassette, set_active_cassette
-
-if TYPE_CHECKING:
-    from rerunner.cassette import Cassette
+from typing import Any, Literal
+from rerunner.side_effects import CassetteToken, reset_active_cassette, set_active_cassette
 
 try:
     from langchain_core.callbacks.base import BaseCallbackHandler
@@ -36,7 +32,7 @@ class RerunnerCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
         self.mode = mode
         self.fork_step = fork_step
         self.step_count = 0
-        self._token: contextvars.Token[Cassette | None] | None = set_active_cassette(
+        self._token: CassetteToken | None = set_active_cassette(
             cassette_path, mode=mode, fork_step=fork_step
         )
 
