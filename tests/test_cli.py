@@ -39,6 +39,20 @@ def test_cli_inspect_and_verify(temp_cassette_path: Path) -> None:
     assert out_otel.exists()
 
 
+def test_cli_verify_accepts_cassette_directory(tmp_path: Path) -> None:
+    cassette_dir = tmp_path / "cassettes"
+    cassette_dir.mkdir()
+    with record(cassette_dir / "first.jsonl") as session:
+        _ = session.get_client()
+    with record(cassette_dir / "second.jsonl") as session:
+        _ = session.get_client()
+
+    result = runner.invoke(app, ["verify", str(cassette_dir)])
+    assert result.exit_code == 0, result.output
+    assert "Verifying" in result.output
+    assert result.output.count("Cryptographic integrity verified successfully") == 2
+
+
 def test_cli_verify_detects_leaked_secret(tmp_path: Path) -> None:
     from rerunner.cassette import Cassette
     from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
