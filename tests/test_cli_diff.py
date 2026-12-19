@@ -173,6 +173,8 @@ def test_cli_diff_step_colors(
     assert label in redirected.stdout
     assert "\x1b[" not in redirected.stdout
 
+    # With TERM=dumb or unknown, Rich forces terminal output to 80 columns even with width=200.
+    monkeypatch.setenv("TERM", "xterm")
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(
         cli, "console", Console(force_terminal=True, color_system="standard", width=200)
