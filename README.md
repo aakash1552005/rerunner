@@ -267,6 +267,8 @@ for chunk in stream:
 
 Use `@side_effect` to prevent destructive actions (database writes, notifications, payment charges) during replay:
 
+Both `@side_effect` and `@record_tool` match the call name and sanitized arguments. A different argument list raises `SideEffectError` if no matching call remains. Values that redact to the same placeholder are indistinguishable, so include a non-sensitive identifier when calls need distinct results. `@record_tool` sanitizes exception messages before saving them and raises the original exception to the live caller.
+
 ```python
 from rerunner import side_effect
 
