@@ -220,7 +220,7 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     self.wfile.flush()
                 return
 
-            payload = recorded.body.encode("utf-8")
+            payload = recorded.body_bytes()
             if not has_ct:
                 self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))

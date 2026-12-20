@@ -23,6 +23,7 @@ from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse, Te
 from rerunner.sanitizer import (
     PiiRedactor,
     sanitize_body,
+    sanitize_buffered_response,
     sanitize_chunks,
     sanitize_headers,
     sanitize_url,
@@ -305,7 +306,7 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
             return httpx.Response(
                 status_code=match.response.status_code,
                 headers=match.response.headers,
-                content=match.response.body.encode("utf-8"),
+                content=match.response.body_bytes(),
                 request=request,
             )
 
@@ -345,8 +346,8 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
         )
         cleaned_url = sanitize_url(str(request.url), pii_redactor=self.pii_redactor)
         cleaned_req_body = sanitize_body(normalize_body(body_bytes), pii_redactor=self.pii_redactor)
-        cleaned_resp_body = sanitize_body(
-            response_bytes.decode("utf-8", errors="replace"), pii_redactor=self.pii_redactor
+        cleaned_resp_body, is_base64 = sanitize_buffered_response(
+            response_bytes, pii_redactor=self.pii_redactor
         )
 
         cleaned_resp_headers = sanitize_headers(
@@ -369,6 +370,7 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
             body=cleaned_resp_body,
             chunks=[],
             is_streaming=False,
+            is_base64=is_base64,
             http_version=real_response.extensions.get("http_version", b"HTTP/1.1").decode(
                 "ascii", errors="ignore"
             ),
