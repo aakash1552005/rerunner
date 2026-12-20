@@ -6,7 +6,6 @@ and custom MCP clients) with zero external subprocesses or network servers.
 
 from __future__ import annotations
 
-import contextvars
 import functools
 import hashlib
 import json
@@ -19,6 +18,7 @@ from rerunner.models import CassetteEntry
 from rerunner.side_effects import (
     _ACTIVE_FORK_STEP_VAR,
     _ACTIVE_MODE_VAR,
+    CassetteToken,
     get_active_cassette,
     reset_active_cassette,
     set_active_cassette,
@@ -63,7 +63,7 @@ class RerunnerMCPClient:
         self.fork_step = fork_step
         self.real_client = real_client
         self._cassette: Cassette | None = None
-        self._token: contextvars.Token[Cassette | None] | None = None
+        self._token: CassetteToken | None = None
 
     def __enter__(self) -> RerunnerMCPClient:
         self._token = set_active_cassette(

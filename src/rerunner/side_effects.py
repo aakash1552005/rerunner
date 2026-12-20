@@ -134,32 +134,42 @@ def compute_side_effect_key(name: str, args: tuple[Any, ...], kwargs: dict[str, 
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+@dataclasses.dataclass(frozen=True)
+class CassetteToken:
+    """Context bindings to restore when leaving a cassette scope."""
+
+    cassette: contextvars.Token[Cassette | None]
+    mode: contextvars.Token[str]
+    fork_step: contextvars.Token[int | None]
+    step: contextvars.Token[int]
+    cursors: contextvars.Token[dict[str, int] | None]
+
+
 def set_active_cassette(
     cassette: Cassette | Path | str | None,
     mode: str = "replay",
     fork_step: int | None = None,
-) -> contextvars.Token[Cassette | None]:
-    """Set the active cassette context for side-effect recording and stubbing.
+) -> CassetteToken:
+    """Activate a cassette and return the token for reset_active_cassette."""
+    if isinstance(cassette, (Path, str)):
+        cassette = Cassette.load(cassette) if mode == "replay" else Cassette(cassette)
 
-    Returns the ContextVar token so nested contexts can be restored cleanly.
-    """
-    _ACTIVE_MODE_VAR.set(mode)
-    _ACTIVE_FORK_STEP_VAR.set(fork_step)
-    _CURRENT_SIDE_EFFECT_STEP_VAR.set(0)
-    _SIDE_EFFECT_CURSORS_VAR.set({})
-
-    if cassette is None:
-        return _ACTIVE_CASSETTE.set(None)
-    if isinstance(cassette, Cassette):
-        return _ACTIVE_CASSETTE.set(cassette)
-
-    cass_obj = Cassette.load(cassette) if mode == "replay" else Cassette(cassette)
-    return _ACTIVE_CASSETTE.set(cass_obj)
+    return CassetteToken(
+        cassette=_ACTIVE_CASSETTE.set(cassette),
+        mode=_ACTIVE_MODE_VAR.set(mode),
+        fork_step=_ACTIVE_FORK_STEP_VAR.set(fork_step),
+        step=_CURRENT_SIDE_EFFECT_STEP_VAR.set(0),
+        cursors=_SIDE_EFFECT_CURSORS_VAR.set({}),
+    )
 
 
-def reset_active_cassette(token: contextvars.Token[Cassette | None]) -> None:
-    """Reset the active cassette ContextVar to the token's previous value."""
-    _ACTIVE_CASSETTE.reset(token)
+def reset_active_cassette(token: CassetteToken) -> None:
+    """Restore the cassette and its side-effect state in the enclosing context."""
+    _SIDE_EFFECT_CURSORS_VAR.reset(token.cursors)
+    _CURRENT_SIDE_EFFECT_STEP_VAR.reset(token.step)
+    _ACTIVE_FORK_STEP_VAR.reset(token.fork_step)
+    _ACTIVE_MODE_VAR.reset(token.mode)
+    _ACTIVE_CASSETTE.reset(token.cassette)
 
 
 def get_active_cassette() -> Cassette | None:
