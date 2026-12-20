@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import subprocess
@@ -25,6 +26,7 @@ from rerunner.sanitizer import (
     find_sensitive_leaks,
     get_env_redact_patterns,
     sanitize_body,
+    sanitize_buffered_response,
     sanitize_chunks,
     sanitize_data,
     sanitize_headers,
@@ -1321,3 +1323,42 @@ def test_sanitize_with_pseudonyms_comprehensive(monkeypatch: pytest.MonkeyPatch)
     assert "[REDACTED_OPENAI_KEY]" in list(cleaned_payload.values())
     assert cleaned_payload["version"] == "10.0.0.1"
     assert "900-" in cleaned_payload["items"][0]
+
+
+def test_sanitize_buffered_response_utf8_and_binary_paths() -> None:
+    class _FakeRedactor:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        def redact(self, text: str) -> str:
+            self.seen.append(text)
+            return text.replace("CUSTOM_PII", "[MASKED]")
+
+    utf8_redactor = _FakeRedactor()
+    utf8_raw = b'{"email":"alice@example.com","tag":"CUSTOM_PII","count":3}'
+    cleaned_utf8, utf8_b64 = sanitize_buffered_response(utf8_raw, pii_redactor=utf8_redactor)
+    assert utf8_b64 is False
+    assert "[REDACTED_EMAIL]" in utf8_redactor.seen
+    assert "CUSTOM_PII" in utf8_redactor.seen
+    assert json.loads(cleaned_utf8) == {
+        "email": "[REDACTED_EMAIL]",
+        "tag": "[MASKED]",
+        "count": 3,
+    }
+
+    bin_redactor = _FakeRedactor()
+    raw_bin = b"\x89PNG\r\n\x1a\nalice@example.com CUSTOM_PII\xff\xfe\x80"
+    cleaned_b64, is_b64 = sanitize_buffered_response(raw_bin, pii_redactor=bin_redactor)
+    assert is_b64 is True
+    assert len(bin_redactor.seen) == 1
+    decoded = base64.b64decode(cleaned_b64.encode("ascii"))
+    assert decoded.startswith(b"\x89PNG\r\n\x1a\n")
+    assert decoded.endswith(b"\xff\xfe\x80")
+    assert b"alice@example.com" not in decoded
+    assert b"[REDACTED_EMAIL]" in decoded
+    assert b"[MASKED]" in decoded
+
+
+def test_sanitize_url_query_with_plain_pii_fragment() -> None:
+    url = "https://user:pass@example.com/alice@example.com?q=ok#bob@example.com"
+    assert sanitize_url(url) == "https://example.com/[REDACTED_EMAIL]?q=ok#[REDACTED_EMAIL]"
