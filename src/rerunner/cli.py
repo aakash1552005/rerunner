@@ -1143,6 +1143,9 @@ def _render_flight_deck(
     cassette: Cassette,
     cassette_path: Path,
     selected_idx: int = 0,
+    *,
+    integrity_valid: bool | None = None,
+    leaks: list[str] | None = None,
 ) -> Any:
     from rich.layout import Layout
     from rich.tree import Tree
@@ -1205,25 +1208,74 @@ def _render_flight_deck(
         detail_table.add_row("Streaming", str(cur_info["streaming"]))
         detail_table.add_row("Tokens", str(cur_info["tokens"] or "-"))
 
-        payload_preview = ""
+        subtitle_text: Text | None = None
+        parts: list[tuple[str, str, str]] = []
         if cur_entry.entry_type == "http" and cur_entry.request and cur_entry.request.body:
-            payload_preview += f"[bold cyan]Request:[/] {cur_entry.request.body[:250]}...\n"
+            parts.append(("Request: ", "bold cyan", str(cur_entry.request.body)))
         if cur_entry.entry_type == "http" and cur_entry.response and cur_entry.response.body:
-            payload_preview += f"[bold green]Response:[/] {cur_entry.response.body[:250]}..."
+            parts.append(("Response: ", "bold green", str(cur_entry.response.body)))
+        if parts:
+            subtitle_text = Text()
+            remaining = 120
+            for idx_part, (label, style, body) in enumerate(parts):
+                if remaining <= 0:
+                    break
+                if idx_part > 0:
+                    sep = " | "
+                    subtitle_text.append(sep)
+                    remaining -= len(sep)
+                if remaining <= 0:
+                    break
+                subtitle_text.append(label, style=style)
+                remaining -= len(label)
+                if remaining > 0:
+                    snippet = body.replace("\n", " ")[:remaining]
+                    subtitle_text.append(snippet)
+                    remaining -= len(snippet)
 
         detail_panel = Panel(
             detail_table,
             title=f"[bold]Step {cur_info['step']} Inspection[/]",
-            subtitle=payload_preview[:120] if payload_preview else None,
+            subtitle=subtitle_text,
             border_style="green",
         )
         layout["details"].update(detail_panel)
     else:
         layout["details"].update(Panel("No step selected.", border_style="dim"))
 
+    if integrity_valid is None or leaks is None:
+        if cassette_path.exists():
+            try:
+                report = verify_cassette_report(cassette_path)
+                if integrity_valid is None:
+                    integrity_valid = bool(report["integrity_valid"])
+                if leaks is None:
+                    leaks = list(report["leaks"])
+            except Exception:
+                if integrity_valid is None:
+                    integrity_valid = False
+                if leaks is None:
+                    leaks = []
+        else:
+            if integrity_valid is None:
+                integrity_valid = False
+            if leaks is None:
+                leaks = []
+
     footer_text = Text()
-    footer_text.append("🛡️ PII Check: Clean (0 leaks)   ", style="bold green")
-    footer_text.append("⛓️ Hash Chain: Verified [SHA-256]   ", style="bold blue")
+    if leaks:
+        footer_text.append(
+            f"🛡️ PII Check: {len(leaks)} leak(s) detected   ",
+            style="bold red",
+        )
+    else:
+        footer_text.append("🛡️ PII Check: Clean (0 leaks)   ", style="bold green")
+
+    if integrity_valid:
+        footer_text.append("⛓️ Hash Chain: Verified [SHA-256]   ", style="bold blue")
+    else:
+        footer_text.append("⛓️ Hash Chain: INVALID / TAMPERED   ", style="bold red")
+
     footer_text.append("💰 API Spend: $0.00 (Offline Replay)", style="bold yellow")
     layout["footer"].update(Panel(footer_text, border_style="dim"))
 
@@ -1237,7 +1289,10 @@ def tui(
 ) -> None:
     """Launch interactive terminal flight deck to inspect agent trajectory steps."""
     try:
-        cassette = Cassette.load(cassette_path, verify_integrity=False)
+        report = verify_cassette_report(cassette_path)
+        integrity_valid = bool(report["integrity_valid"])
+        leaks = list(report["leaks"])
+        cassette = Cassette.load(cassette_path, verify_integrity=integrity_valid)
     except Exception as exc:
         console.print(f"[bold red]Error loading cassette:[/] {exc}")
         sys.exit(1)
@@ -1247,7 +1302,13 @@ def tui(
         return
 
     selected_idx = min(max(step if step is not None else 0, 0), len(cassette.entries) - 1)
-    layout = _render_flight_deck(cassette, cassette_path, selected_idx)
+    layout = _render_flight_deck(
+        cassette,
+        cassette_path,
+        selected_idx,
+        integrity_valid=integrity_valid,
+        leaks=leaks,
+    )
     console.print(layout)
 
 
