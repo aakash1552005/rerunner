@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import httpx
 from rerunner.transport import CassetteTransport
 from rerunner.async_transport import AsyncCassetteTransport
+from rerunner.httpx2_compat import adapt_transport_for_client, is_httpx2_async_client
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -28,8 +29,11 @@ def wrap_anthropic(
 
         client = wrap_anthropic(anthropic.Anthropic(), "my_run.jsonl", mode="replay")
     """
-    is_async = type(client).__name__.startswith("Async") or isinstance(
-        getattr(client, "_client", None), httpx.AsyncClient
+    inner_http_client = getattr(client, "_client", None)
+    is_async = (
+        type(client).__name__.startswith("Async")
+        or isinstance(inner_http_client, httpx.AsyncClient)
+        or is_httpx2_async_client(inner_http_client)
     )
 
     if is_async:
@@ -41,7 +45,9 @@ def wrap_anthropic(
 
     if hasattr(client, "_client"):
         http_client = client._client
-        http_client._transport = transport
+        http_client._transport = adapt_transport_for_client(
+            http_client, transport, is_async=is_async
+        )
         if hasattr(http_client, "_mounts"):
             http_client._mounts.clear()
     else:
