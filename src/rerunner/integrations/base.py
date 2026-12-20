@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, TypeVar, run
 import httpx
 
 from rerunner.async_transport import AsyncCassetteTransport
+from rerunner.httpx2_compat import adapt_transport_for_client, is_httpx2_async_client, is_httpx2_client
 from rerunner.transport import CassetteTransport
 
 if TYPE_CHECKING:
@@ -331,8 +332,10 @@ class HTTPXAdapter:
 
     @classmethod
     def can_wrap(cls, client: Any) -> bool:
-        return isinstance(client, (httpx.Client, httpx.AsyncClient)) or (
-            hasattr(client, "_transport") and hasattr(client, "send")
+        return (
+            isinstance(client, (httpx.Client, httpx.AsyncClient))
+            or is_httpx2_client(client)
+            or (hasattr(client, "_transport") and hasattr(client, "send"))
         )
 
     @classmethod
@@ -344,13 +347,13 @@ class HTTPXAdapter:
         fork_step: int | None = None,
         **kwargs: Any,
     ) -> Any:
-        is_async = isinstance(client, httpx.AsyncClient)
+        is_async = isinstance(client, httpx.AsyncClient) or is_httpx2_async_client(client)
         existing_transport = getattr(client, "_transport", None)
         # Preserve existing custom transport (e.g. MockTransport in tests) as real_transport
         real_transport = kwargs.pop("real_transport", existing_transport)
 
         if is_async:
-            client._transport = AsyncCassetteTransport(
+            transport: Any = AsyncCassetteTransport(
                 cassette_path=cassette_path,
                 mode=mode,
                 fork_step=fork_step,
@@ -358,13 +361,14 @@ class HTTPXAdapter:
                 **kwargs,
             )
         else:
-            client._transport = CassetteTransport(
+            transport = CassetteTransport(
                 cassette_path=cassette_path,
                 mode=mode,
                 fork_step=fork_step,
                 real_transport=real_transport,
                 **kwargs,
             )
+        client._transport = adapt_transport_for_client(client, transport, is_async=is_async)
         if hasattr(client, "_mounts"):
             client._mounts.clear()
         return client

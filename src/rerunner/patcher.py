@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from rerunner.httpx2_compat import install_httpx2_patch, uninstall_httpx2_patch
 from rerunner.patchers import (
     install_aiohttp_patch,
     install_requests_patch,
@@ -80,6 +81,7 @@ def install_auto_patch() -> None:
             httpx.AsyncClient.__init__ = _patched_async_client_init  # type: ignore[method-assign]
             install_requests_patch(get_active_session)
             install_aiohttp_patch(get_active_session)
+            install_httpx2_patch(get_active_session)
         _PATCH_REF_COUNT += 1
 
 
@@ -94,6 +96,7 @@ def uninstall_auto_patch() -> None:
                 httpx.AsyncClient.__init__ = _ORIGINAL_ASYNC_INIT  # type: ignore[method-assign]
                 uninstall_requests_patch()
                 uninstall_aiohttp_patch()
+                uninstall_httpx2_patch()
 
 
 def set_active_session(
