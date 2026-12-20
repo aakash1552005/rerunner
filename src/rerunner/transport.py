@@ -283,9 +283,10 @@ class CassetteTransport(httpx.BaseTransport):
                 pii_redactor=self.pii_redactor,
             )
             if match is None or match.response is None:
+                cleaned_url = sanitize_url(str(request.url), pii_redactor=self.pii_redactor)
                 raise CassetteError(
                     f"[Step {current_step}] No cassette match found in replay mode for "
-                    f"{request.method} {request.url} (key: {request_key[:12]}...)"
+                    f"{request.method} {cleaned_url} (key: {request_key[:12]}...)"
                 )
 
             # Replay streaming chunks if response was recorded as stream

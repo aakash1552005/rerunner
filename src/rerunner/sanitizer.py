@@ -234,44 +234,44 @@ def sanitize_url(
     *,
     pseudonymizer: Pseudonymizer | None = None,
 ) -> str:
-    """Sanitize secrets from URL query parameters (e.g. ?key=AIza...) and path components."""
+    """Remove userinfo and scrub paths, query parameters and fragments."""
     if not url:
         return url
 
-    parts = urlsplit(url)
-    if not parts.query:
+    def clean(value: str) -> str:
         return sanitize_string(
-            url,
+            value,
             custom_patterns=custom_patterns,
             pii_redactor=pii_redactor,
             pseudonymizer=pseudonymizer,
         )
 
-    query_params = parse_qsl(parts.query, keep_blank_values=True)
-    sanitized_params: list[tuple[str, str]] = []
+    def clean_params(raw: str) -> str:
+        params = []
+        for key, value in parse_qsl(raw, keep_blank_values=True):
+            sensitive = key.lower().strip() in SENSITIVE_QUERY_PARAMS
+            params.append((key, "[REDACTED]" if sensitive else clean(value)))
+        return urlencode(params)
 
-    for k, v in query_params:
-        k_lower = k.lower().strip()
-        if k_lower in SENSITIVE_QUERY_PARAMS:
-            sanitized_params.append((k, "[REDACTED]"))
-        else:
-            sanitized_val = sanitize_string(
-                v,
-                custom_patterns=custom_patterns,
-                pii_redactor=pii_redactor,
-                pseudonymizer=pseudonymizer,
-            )
-            sanitized_params.append((k, sanitized_val))
+    parts = urlsplit(url)
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    fragment = parts.fragment
+    if not parts.query and "=" not in fragment:
+        # Keep whole-URL custom patterns working on query-free URLs.
+        return clean(urlunsplit((parts.scheme, netloc, parts.path, "", fragment)))
 
-    clean_query = urlencode(sanitized_params)
-    clean_path = sanitize_string(
-        parts.path,
-        custom_patterns=custom_patterns,
-        pii_redactor=pii_redactor,
-        pseudonymizer=pseudonymizer,
+    # Fragments may contain a plain anchor, a parameter list or a client-side route.
+    route, sep, params = fragment.partition("?")
+    if sep and "=" not in route:
+        fragment = clean(route) + sep + clean_params(params)
+    elif "=" in fragment:
+        fragment = clean_params(fragment)
+    else:
+        fragment = clean(fragment)
+
+    return urlunsplit(
+        (parts.scheme, netloc, clean(parts.path), clean_params(parts.query), fragment)
     )
-
-    return urlunsplit((parts.scheme, parts.netloc, clean_path, clean_query, parts.fragment))
 
 
 def sanitize_headers(
@@ -356,13 +356,18 @@ def sanitize_payload(
                     if candidate not in result and candidate not in reserved:
                         clean_k = candidate
                         break
-            # Explicit credential fields must not turn into valid-looking pseudonyms.
-            if (
-                pseudonymizer is not None
-                and isinstance(k, str)
-                and k.lower().strip() in (SENSITIVE_HEADERS | SENSITIVE_QUERY_PARAMS)
+            # Explicit credential fields are redacted even without pseudonymization.
+            if isinstance(k, str) and k.lower().strip() in (
+                SENSITIVE_HEADERS | SENSITIVE_QUERY_PARAMS
             ):
                 result[clean_k] = "[REDACTED]"
+                # Preserve existing provider labels only for a full match. Never
+                # retain unmatched text or pass a credential to a pseudonymizer.
+                if pseudonymizer is None and isinstance(v, str):
+                    for pattern, replacement in SECRET_PATTERNS:
+                        if pattern.fullmatch(v):
+                            result[clean_k] = replacement
+                            break
                 continue
             # If the key is specifically version/semver, do not redact the value as an IP
             if (
