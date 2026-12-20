@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.15](https://github.com/aakash1552005/rerunner/compare/v0.3.14...v0.3.15) (2026-12-20)
+
+
+### Bug Fixes
+
+* **cli:** let verify check every cassette in a directory ([#240](https://github.com/aakash1552005/rerunner/issues/240)) ([150953d](https://github.com/aakash1552005/rerunner/commit/150953d06e0aae69da8829662fcf1e621c05eafd))
+* **cli:** verify integrity, report real PII status, and escape markup in rerunner tui ([#245](https://github.com/aakash1552005/rerunner/issues/245)) ([5631269](https://github.com/aakash1552005/rerunner/commit/56312695b29099943a1115f29fd1f4f8d4512fed))
+* **mcp:** replay through the fork step and sanitize recorded tool calls ([#244](https://github.com/aakash1552005/rerunner/issues/244)) ([1b72eae](https://github.com/aakash1552005/rerunner/commit/1b72eae90adef3677168a72f8fe30b0df10c6bec))
+* **sanitizer:** redact URL credentials and sensitive fields on replay ([#242](https://github.com/aakash1552005/rerunner/issues/242)) ([ced8e0b](https://github.com/aakash1552005/rerunner/commit/ced8e0bcc75e833b395807c665153bd5da9579fb))
+* **side-effects:** restore replay state after nested cassette sessions ([#241](https://github.com/aakash1552005/rerunner/issues/241)) ([ae05bad](https://github.com/aakash1552005/rerunner/commit/ae05badd5c607ee32c5693f092391d64c57517db))
+* **transport:** preserve non-UTF-8 bodies in buffered HTTP recordings ([#243](https://github.com/aakash1552005/rerunner/issues/243)) ([5a653ff](https://github.com/aakash1552005/rerunner/commit/5a653ff8e3066510fa65bf0f18beccdafe0bcce7))
+
 ## [0.3.14](https://github.com/aakash1552005/rerunner/compare/v0.3.13...v0.3.14) (2026-12-19)
 
 
