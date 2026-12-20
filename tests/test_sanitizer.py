@@ -175,6 +175,41 @@ def test_sanitize_url_sensitive_query_parameters() -> None:
     assert "search=test_term" in cleaned
 
 
+@pytest.mark.parametrize("query", ["", "?page=2"])
+def test_sanitize_url_userinfo_and_fragment(query: str) -> None:
+    url = f"https://demo:sample@api.example.test:8443/list{query}#access_token=fixture&tab=one"
+    assert sanitize_url(url) == (
+        f"https://api.example.test:8443/list{query}#access_token=%5BREDACTED%5D&tab=one"
+    )
+    assert sanitize_url(f"https://demo@api.example.test/{query}#section") == (
+        f"https://api.example.test/{query}#section"
+    )
+
+
+def test_sanitize_url_fragment_route_and_query_like_values() -> None:
+    url = "https://example.test/#/login?token=fixture?next=one&page=2"
+    assert sanitize_url(url) == "https://example.test/#/login?token=%5BREDACTED%5D&page=2"
+    assert sanitize_url("https://example.test/#token=fixture?next=one") == (
+        "https://example.test/#token=%5BREDACTED%5D"
+    )
+
+
+def test_sanitize_url_applies_custom_patterns_to_fragment() -> None:
+    url = "https://api.example.test/?page=2#ticket-123"
+    assert sanitize_url(url, custom_patterns=[(re.compile(r"ticket-\d+"), "hidden")]).endswith(
+        "#hidden"
+    )
+
+
+def test_sensitive_payload_fields_without_pseudonymizer() -> None:
+    assert sanitize_payload({"token": "user@example.test extra"}) == {"token": "[REDACTED]"}
+    for name in SENSITIVE_HEADERS | SENSITIVE_QUERY_PARAMS:
+        key = f" {name.upper()} "
+        assert sanitize_payload([{"nested": {key: "fixture", "page": 2}}]) == [
+            {"nested": {key: "[REDACTED]", "page": 2}}
+        ]
+
+
 class _MarkerRedactor:
     """Minimal pii_redactor stub recording the text it receives."""
 

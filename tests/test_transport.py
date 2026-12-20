@@ -12,6 +12,35 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_replay_miss_redacts_url(
+    temp_cassette_path: Path, mock_transport: Any, use_async: bool
+) -> None:
+    from rerunner.cassette import CassetteError
+
+    record = CassetteTransport(temp_cassette_path, mode="record", real_transport=mock_transport)
+    with httpx.Client(transport=record) as client:
+        client.get("https://example.test/recorded")
+
+    url = "https://demo:sample@example.test/missing?api_key=fixture&page=2#token=private"
+    with pytest.raises(CassetteError, match="No cassette match") as exc:
+        if use_async:
+            async_transport = AsyncCassetteTransport(temp_cassette_path, mode="replay")
+            async with httpx.AsyncClient(transport=async_transport) as async_client:
+                await async_client.get(url)
+        else:
+            sync_transport = CassetteTransport(temp_cassette_path, mode="replay")
+            with httpx.Client(transport=sync_transport) as sync_client:
+                sync_client.get(url)
+
+    message = str(exc.value)
+    assert "GET https://example.test/missing" in message
+    assert "page=2" in message
+    for value in ("demo", "sample", "fixture", "private"):
+        assert value not in message
+
+
 def test_sync_record_and_replay(temp_cassette_path: Path, mock_transport: Any) -> None:
     # 1. Record Mode
     record_transport = CassetteTransport(
