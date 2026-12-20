@@ -4,6 +4,18 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git tag or ref to build and publish (defaults to HEAD)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git tag or ref to build and publish"
+        required: true
+        type: string
 
 jobs:
   build:
@@ -15,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Set up Python
