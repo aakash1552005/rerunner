@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 from typing import Any, Literal, Self
 from pydantic import (
@@ -39,6 +40,12 @@ class RecordedResponse(BaseModel):
     http_version: str = "HTTP/1.1"
     # Only explicit synthetic transport failures change the serialized contract.
     terminal_stream_fault: TerminalStreamFault | None = None
+
+    def body_bytes(self) -> bytes:
+        """Return the buffered response payload for replay."""
+        if self.is_base64:
+            return base64.b64decode(self.body, validate=True)
+        return self.body.encode("utf-8")
 
     @model_validator(mode="after")
     def _validate_terminal_stream_fault(self) -> Self:

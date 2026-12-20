@@ -8,6 +8,7 @@ An optional PII backend can be supplied as ``pii_redactor`` and runs after the b
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterable
 import dataclasses
 import hashlib
@@ -405,6 +406,21 @@ def sanitize_payload(
             for item in data
         )
     return data
+
+
+def sanitize_buffered_response(
+    body: bytes, *, pii_redactor: PiiRedactor | None = None
+) -> tuple[str, bool]:
+    """Return a sanitized cassette body and whether replay must decode base64."""
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        # Keep undecodable bytes reversible while scrubbing embedded text before storage.
+        text = body.decode("utf-8", errors="surrogateescape")
+        clean = sanitize_string(text, pii_redactor=pii_redactor)
+        payload = clean.encode("utf-8", errors="surrogateescape")
+        return base64.b64encode(payload).decode("ascii"), True
+    return sanitize_body(text, pii_redactor=pii_redactor), False
 
 
 def sanitize_body(
