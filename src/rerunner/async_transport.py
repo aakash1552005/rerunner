@@ -251,7 +251,12 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
     def next_step(self) -> int:
         """Atomically increment and return the next step index."""
         with self._step_lock:
-            self._step_counter += 1
+            if self.mode == "replay":
+                self._step_counter += 1
+            else:
+                self._step_counter = self.cassette.next_interaction_step(
+                    fork=self.mode == "fork", http_step=self._step_counter + 1
+                )
             return self._step_counter
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
