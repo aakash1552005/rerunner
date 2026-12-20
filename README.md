@@ -356,6 +356,8 @@ with RerunnerMCPClient("cassettes/mcp_agent.jsonl", mode="replay") as mcp:
 def fetch_weather(city: str) -> dict: ...
 ```
 
+In `mode="fork"`, `RerunnerMCPClient` replays through `fork_step` (inclusive) and records subsequent calls in place of the old tail. Once an MCP call joins a recording or fork, HTTP and MCP calls on that cassette share step numbers. HTTP-only sessions keep independent sync and async counters. Tool arguments and results go through `sanitize_payload` before recording. Pass `pii_redactor=` to the client for additional redaction. The live caller receives the original result, while replay returns the stored version.
+
 #### 🤝 Microsoft AutoGen (AG2)
 ```python
 from autogen import AssistantAgent
