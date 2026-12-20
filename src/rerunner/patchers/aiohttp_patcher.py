@@ -16,7 +16,7 @@ _SESSION_PROVIDER: Callable[[], Any] | None = None
 
 
 def _encode_basic_auth(login: str, password: str) -> str:
-    token = base64.b64encode(f"{login}:{password}".encode("utf-8")).decode("ascii")
+    token = base64.b64encode(f"{login}:{password}".encode()).decode("ascii")
     return f"Basic {token}"
 
 
@@ -123,9 +123,7 @@ def install_aiohttp_patch(session_provider: Callable[[], Any]) -> None:
 
             if cookies:
                 cookie_pairs = (
-                    [f"{k}={v}" for k, v in cookies.items()]
-                    if isinstance(cookies, Mapping)
-                    else []
+                    [f"{k}={v}" for k, v in cookies.items()] if isinstance(cookies, Mapping) else []
                 )
                 if cookie_pairs:
                     cookie_hdr = "; ".join(cookie_pairs)

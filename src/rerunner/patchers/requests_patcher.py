@@ -26,9 +26,7 @@ def _encode_basic_auth(username: str | bytes, password: str | bytes) -> str:
 def _format_cookie_header(cookies: Any) -> str | None:
     if not cookies:
         return None
-    if isinstance(cookies, Mapping):
-        pairs = [f"{k}={v}" for k, v in cookies.items()]
-    elif hasattr(cookies, "items"):
+    if isinstance(cookies, Mapping) or hasattr(cookies, "items"):
         pairs = [f"{k}={v}" for k, v in cookies.items()]
     else:
         return None

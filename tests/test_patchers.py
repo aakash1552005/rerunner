@@ -140,8 +140,9 @@ async def test_aiohttp_patcher_preserves_form_cookies_auth_redirects_and_streami
     orig = aiohttp.ClientSession._request
     install_aiohttp_patch(lambda: session_obj)
     try:
-        async with aiohttp.ClientSession(headers={"X-Base": "1"}) as client:
-            async with client.post(
+        async with (
+            aiohttp.ClientSession(headers={"X-Base": "1"}) as client,
+            client.post(
                 "https://api.example.com/form",
                 params={"k": "v"},
                 data={"field": "value"},
@@ -149,10 +150,11 @@ async def test_aiohttp_patcher_preserves_form_cookies_auth_redirects_and_streami
                 cookies={"tok": "xyz"},
                 auth=aiohttp.BasicAuth("bob", "pw"),
                 allow_redirects=False,
-            ) as resp:
-                assert resp.status == 200
-                streamed = [chunk async for chunk in resp.content.iter_chunked(6)]
-                assert streamed == [b"abcdef", b"123456"]
+            ) as resp,
+        ):
+            assert resp.status == 200
+            streamed = [chunk async for chunk in resp.content.iter_chunked(6)]
+            assert streamed == [b"abcdef", b"123456"]
 
         assert len(transport.requests) == 1
         req = transport.requests[0]
