@@ -176,7 +176,7 @@ class Cassette:
         self._request_cursors: dict[str, int] = {}
         self._tool_cursors: dict[str, int] = {}
         self._fork_cursor = 0
-        self._mcp_active = False
+        self._shared_steps = False
         self._strict_http_cursor: int = 0
         self._strict_http_attempts: int = 0
         self._lock = threading.RLock()
@@ -270,18 +270,18 @@ class Cassette:
             return self._step_counter
 
     def next_interaction_step(self, *, fork: bool, http_step: int | None = None) -> int:
-        """Coordinate HTTP and MCP calls without counting the stored fork prefix."""
+        """Coordinate HTTP, MCP and decorated calls without counting the stored fork prefix."""
         with self._lock:
             # Pure HTTP sessions have independent sync and async prefixes. Track
-            # their high-water mark until the first MCP call joins the sequence.
-            if http_step is not None and not self._mcp_active:
+            # their high-water mark until an MCP or decorated call joins the sequence.
+            if http_step is not None and not self._shared_steps:
                 if fork:
                     self._fork_cursor = max(self._fork_cursor, http_step)
                 else:
                     self._step_counter = max(self._step_counter, http_step)
                 return http_step
 
-            self._mcp_active = True
+            self._shared_steps = True
             if fork:
                 self._fork_cursor += 1
                 return self._fork_cursor
@@ -319,7 +319,7 @@ class Cassette:
             self._request_cursors.clear()
             self._tool_cursors.clear()
             self._fork_cursor = 0
-            self._mcp_active = False
+            self._shared_steps = False
             self._strict_http_cursor = 0
             self._strict_http_attempts = 0
 
