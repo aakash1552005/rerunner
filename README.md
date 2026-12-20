@@ -636,6 +636,9 @@ rerunner diff session_v1.jsonl session_v2.jsonl --fail-on-drift
 # Verify cryptographic SHA-256 and HMAC-SHA256 integrity chains
 rerunner verify session.jsonl
 
+# Verify every cassette in a directory (recursive); exits 1 on the first failure
+rerunner verify cassettes/
+
 # Export cassette into OpenTelemetry (OTel) OTLP trace JSON format
 rerunner export-otel session.jsonl -o session.otel.json
 

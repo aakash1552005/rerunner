@@ -198,14 +198,37 @@ def inspect(
 
 @app.command()
 def verify(
-    cassette_path: Path = typer.Argument(..., help="Path to the .jsonl cassette file"),
+    cassette_path: Path = typer.Argument(
+        ..., help="Path to a cassette file, or a directory of cassettes"
+    ),
     strict_security: bool = typer.Option(
         True,
         "--strict/--no-strict",
         help="Fail with exit code 1 if unredacted API keys or PII are found.",
     ),
 ) -> None:
-    """Verify cryptographic integrity, scan for leaked API keys/PII, and display savings summary."""
+    """Verify cryptographic integrity, scan for leaked API keys/PII, and display savings summary.
+
+    When given a directory, every cassette inside it (recursively) is verified; the
+    command exits with code 1 on the first failing cassette.
+    """
+    if cassette_path.is_dir():
+        cassette_files: list[Path] = []
+        for ext in ("*.zst", "*.gz", "*.jsonl", "*.json"):
+            cassette_files.extend(cassette_path.glob(f"**/{ext}"))
+        cassette_files = sorted(dict.fromkeys(cassette_files))
+        if not cassette_files:
+            console.print(f"[bold red]Error:[/] No cassette files found in {cassette_path}")
+            sys.exit(1)
+        for cassette_file in cassette_files:
+            console.print(f"[bold]Verifying {cassette_file}[/]")
+            _verify_single_cassette(cassette_file, strict_security)
+        return
+    _verify_single_cassette(cassette_path, strict_security)
+
+
+def _verify_single_cassette(cassette_path: Path, strict_security: bool) -> None:
+    """Verify one cassette file and print its integrity, security, and savings report."""
     try:
         report = verify_cassette_report(cassette_path, strict_security=strict_security)
     except Exception as exc:
