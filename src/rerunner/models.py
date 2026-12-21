@@ -92,3 +92,13 @@ class CassetteEntry(BaseModel):
     prev_hash: str = "GENESIS"
     entry_hash: str = ""
     timestamp: float = Field(default_factory=time.time)
+
+    # Measured around the live call only. Older entries have no timing evidence.
+    tool_duration_ns: int | None = Field(default=None, strict=True, ge=0, le=2**63 - 1)
+
+    @model_serializer(mode="wrap")
+    def _serialize_entry(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]
+        data: dict[str, Any] = handler(self)
+        if self.tool_duration_ns is None:
+            data.pop("tool_duration_ns", None)
+        return data

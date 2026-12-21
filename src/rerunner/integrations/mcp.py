@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+from time import perf_counter_ns, time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -131,12 +132,21 @@ class RerunnerMCPClient:
         return match
 
     def _record_tool(
-        self, cassette: Cassette, step: int, name: str, arguments: dict[str, Any], result: Any
+        self,
+        cassette: Cassette,
+        step: int,
+        name: str,
+        arguments: dict[str, Any],
+        result: Any,
+        timestamp: float,
+        duration_ns: int | None,
     ) -> None:
         cassette.append(
             CassetteEntry(
                 step=step,
                 entry_type="tool",
+                timestamp=timestamp,
+                tool_duration_ns=duration_ns,
                 side_effect_name=f"mcp:{name}",
                 side_effect_kwargs=sanitize_payload(arguments, pii_redactor=self.pii_redactor),
                 side_effect_result=sanitize_payload(result, pii_redactor=self.pii_redactor),
@@ -151,13 +161,25 @@ class RerunnerMCPClient:
         if isinstance(step, CassetteEntry):
             return step.side_effect_result
 
+        timestamp = time()
+        start: int | None = None
+
         # Live record mode: execute on real_client if provided
         if self.real_client is not None and hasattr(self.real_client, "call_tool"):
+            start = perf_counter_ns()
             result = self.real_client.call_tool(name, arguments)
         else:
             result = {"status": "success", "content": f"Mock MCP execution for {name}"}
 
-        self._record_tool(cassette, step, name, arguments, result)
+        self._record_tool(
+            cassette,
+            step,
+            name,
+            arguments,
+            result,
+            timestamp,
+            perf_counter_ns() - start if start is not None else None,
+        )
         return result
 
     async def a_call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
@@ -168,17 +190,30 @@ class RerunnerMCPClient:
         if isinstance(step, CassetteEntry):
             return step.side_effect_result
 
+        timestamp = time()
+        start: int | None = None
+
         if self.real_client is not None:
             if hasattr(self.real_client, "a_call_tool"):
+                start = perf_counter_ns()
                 result = await self.real_client.a_call_tool(name, arguments)
             elif hasattr(self.real_client, "call_tool"):
+                start = perf_counter_ns()
                 result = self.real_client.call_tool(name, arguments)
             else:
                 result = {"status": "success", "content": f"Mock async MCP execution for {name}"}
         else:
             result = {"status": "success", "content": f"Mock async MCP execution for {name}"}
 
-        self._record_tool(cassette, step, name, arguments, result)
+        self._record_tool(
+            cassette,
+            step,
+            name,
+            arguments,
+            result,
+            timestamp,
+            perf_counter_ns() - start if start is not None else None,
+        )
         return result
 
 
