@@ -123,8 +123,11 @@ class Session:
         exists_and_non_empty = False
         if backend.exists(self.cassette_uri):
             try:
-                raw = backend.read_bytes(self.cassette_uri)
-                exists_and_non_empty = len(raw.strip()) > 0
+                with backend.open_read(self.cassette_uri) as stream:
+                    while chunk := stream.read(8192):
+                        if chunk.strip():
+                            exists_and_non_empty = True
+                            break
             except Exception:
                 exists_and_non_empty = False
 

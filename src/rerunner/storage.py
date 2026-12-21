@@ -8,15 +8,16 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import contextlib
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from urllib.parse import urlparse
 import uuid
 
 if TYPE_CHECKING:
-    pass
+    from collections.abc import Iterator
 
 SUPPORTED_EXTENSIONS = (
     ".cassette.zst",
@@ -55,6 +56,18 @@ class BaseStorageBackend(ABC):
     def read_bytes(self, uri: str) -> bytes:
         """Read raw bytes of a cassette from the specified URI."""
 
+    @contextlib.contextmanager
+    def open_read(self, uri: str) -> Iterator[BinaryIO]:
+        """Open a binary read stream for a cassette at the specified URI.
+
+        Local-file backends override this to stream directly from disk without
+        loading the full file into memory. Remote backends inherit this default,
+        which still buffers compressed remote bytes in memory via ``read_bytes()``
+        before handing them to streaming decompression.
+        """
+        with io.BytesIO(self.read_bytes(uri)) as stream:
+            yield stream
+
     @abstractmethod
     def write_bytes(self, uri: str, data: bytes) -> None:
         """Write raw bytes of a cassette to the specified URI."""
@@ -86,6 +99,15 @@ class LocalStorageBackend(BaseStorageBackend):
         if not path.exists():
             raise FileNotFoundError(f"Local cassette file not found: {path}")
         return path.read_bytes()
+
+    @contextlib.contextmanager
+    def open_read(self, uri: str) -> Iterator[BinaryIO]:
+        """Stream cassette bytes directly from the local filesystem."""
+        path = self._to_path(uri)
+        if not path.exists():
+            raise FileNotFoundError(f"Local cassette file not found: {path}")
+        with path.open("rb") as file:
+            yield file
 
     def write_bytes(self, uri: str, data: bytes) -> None:
         path = self._to_path(uri)
@@ -394,6 +416,21 @@ class CachedRemoteBackend(BaseStorageBackend):
         if cache_file.exists():
             return cache_file.read_bytes()
         data = self.remote.read_bytes(uri)
+        self._write_cache_file(cache_file, data)
+        return data
+
+    @contextlib.contextmanager
+    def open_read(self, uri: str) -> Iterator[BinaryIO]:
+        """Stream from the local disk cache, populating it from remote on miss."""
+        cache_file = self._cache_path(uri)
+        if not cache_file.exists():
+            data = self.remote.read_bytes(uri)
+            self._write_cache_file(cache_file, data)
+            del data
+        with cache_file.open("rb") as file:
+            yield file
+
+    def _write_cache_file(self, cache_file: Path, data: bytes) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.cache_dir / f".{cache_file.stem}.{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp"
         try:
@@ -403,7 +440,6 @@ class CachedRemoteBackend(BaseStorageBackend):
             if tmp.exists():
                 with contextlib.suppress(OSError):
                     tmp.unlink()
-        return data
 
     def write_bytes(self, uri: str, data: bytes) -> None:
         self.remote.write_bytes(uri, data)
