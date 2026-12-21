@@ -11,6 +11,8 @@ from rerunner.config import (
     config_cassette_dir,
     config_ignore_fields,
     config_mode,
+    config_sanitizer_patterns,
+    find_rerunner_toml,
     load_tool_config,
 )
 from rerunner.matcher import normalize_body
@@ -166,3 +168,109 @@ def test_cassette_dir_precedence_env_over_pyproject(
     path = default_cassette_path_for_node(node)  # type: ignore[arg-type]
 
     assert path.startswith("envcassettes")
+
+
+def test_config_sanitizer_patterns_from_pyproject(project_dir: Path) -> None:
+    (project_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n\n'
+        "[tool.rerunner.sanitizer]\n"
+        "custom_patterns = [\n"
+        '    "CORP-[0-9]{6}",\n'
+        '    ["LEGACY_[A-Z]+", "[LEGACY_MASKED]"],\n'
+        '    { pattern = "ACME-[a-z0-9]+", replacement = "[REDACTED_ACME]" },\n'
+        "]\n",
+        encoding="utf-8",
+    )
+
+    rules = config_sanitizer_patterns()
+    assert len(rules) == 3
+    assert rules[0][1] == "[REDACTED]"
+    assert rules[0][0].search("id=CORP-123456")
+    assert rules[1][1] == "[LEGACY_MASKED]"
+    assert rules[2][1] == "[REDACTED_ACME]"
+    assert rules[2][0].search("tok=ACME-abc123")
+
+    # Rewriting in place updates cached rules
+    (project_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n\n'
+        "[tool.rerunner.sanitizer]\n"
+        'custom_patterns = [{ pattern = "NEW-[0-9]+", replacement = "[NEW]" }]\n',
+        encoding="utf-8",
+    )
+    updated = config_sanitizer_patterns()
+    assert len(updated) == 1
+    assert updated[0][1] == "[NEW]"
+
+
+def test_config_sanitizer_patterns_from_rerunner_toml_precedence(
+    project_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n\n'
+        "[tool.rerunner.sanitizer]\n"
+        'custom_patterns = ["PYPROJECT-[0-9]+"]\n',
+        encoding="utf-8",
+    )
+    (project_dir / "rerunner.toml").write_text(
+        "[sanitizer]\n"
+        'custom_patterns = [{ pattern = "TOML-[0-9]+", replacement = "[REDACTED_TOML]" }]\n',
+        encoding="utf-8",
+    )
+    subdir = project_dir / "nested" / "pkg"
+    subdir.mkdir(parents=True)
+    monkeypatch.chdir(subdir)
+
+    assert find_rerunner_toml() == (project_dir / "rerunner.toml").resolve()
+    rules = config_sanitizer_patterns()
+    assert len(rules) == 1
+    assert rules[0][1] == "[REDACTED_TOML]"
+    assert rules[0][0].search("TOML-42") is not None
+
+
+def test_config_sanitizer_patterns_rerunner_toml_tool_table(project_dir: Path) -> None:
+    (project_dir / "rerunner.toml").write_text(
+        '[tool.rerunner.sanitizer]\ncustom_patterns = ["INTERNAL_[a-z]+"]\n',
+        encoding="utf-8",
+    )
+
+    rules = config_sanitizer_patterns()
+    assert len(rules) == 1
+    assert rules[0][1] == "[REDACTED]"
+    assert rules[0][0].search("INTERNAL_secret") is not None
+
+
+def test_config_sanitizer_patterns_rejects_invalid_regex_and_schemas(project_dir: Path) -> None:
+    (project_dir / "rerunner.toml").write_text(
+        '[sanitizer]\ncustom_patterns = ["[unclosed"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"Invalid regex in custom_patterns\[0\]"):
+        config_sanitizer_patterns()
+
+    (project_dir / "rerunner.toml").write_text(
+        '[sanitizer]\ncustom_patterns = "not-a-list"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="expected a list"):
+        config_sanitizer_patterns()
+
+    (project_dir / "rerunner.toml").write_text(
+        '[sanitizer]\ncustom_patterns = [{ pattern = "" }]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="pattern must not be empty"):
+        config_sanitizer_patterns()
+
+    (project_dir / "rerunner.toml").write_text(
+        '[sanitizer]\ncustom_patterns = [{ pattern = "ok", replacement = 123 }]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="replacement"):
+        config_sanitizer_patterns()
+
+    (project_dir / "rerunner.toml").write_text(
+        "[sanitizer]\ncustom_patterns = [{ replacement = '[X]' }]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="string 'pattern'"):
+        config_sanitizer_patterns()
