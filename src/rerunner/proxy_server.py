@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from http import HTTPStatus
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse, urlsplit
 
 import httpx
+from rerunner._version import get_version
 from rerunner.cassette import Cassette
 from rerunner.matcher import MatchingStrategy, compute_request_key
 from rerunner.models import CassetteEntry, RecordedRequest, RecordedResponse
@@ -18,6 +21,7 @@ from rerunner.sanitizer import (
     sanitize_body,
     sanitize_chunks,
     sanitize_headers,
+    sanitize_string,
     sanitize_url,
 )
 from rerunner.storage import cassette_exists
@@ -49,6 +53,7 @@ class ProxyReplayConfig:
         simulate_latency: bool = False,
         verify_integrity: bool = False,
         cors_origin: str | None = None,
+        har_path: Path | str | None = None,
     ) -> None:
         if mode not in ("replay", "record", "auto"):
             raise ValueError("mode must be one of: replay, record, auto")
@@ -59,6 +64,8 @@ class ProxyReplayConfig:
         self.matching_strategy = matching_strategy
         self.simulate_latency = simulate_latency
         self.cors_origin = cors_origin
+        self.har_path = Path(har_path) if har_path is not None else None
+        self.har_entries: list[dict[str, Any]] = []
         self.lock = threading.Lock()
 
         exists = cassette_exists(cassette_path)
@@ -143,6 +150,143 @@ class ProxyReplayConfig:
                 if entry is not None:
                     return entry
         return None
+
+    def build_har_document(self) -> dict[str, Any]:
+        """Build a HAR 1.2 document from recorded sanitized HTTP entries."""
+        return {
+            "log": {
+                "version": "1.2",
+                "creator": {"name": "rerunner", "version": get_version()},
+                "entries": list(self.har_entries),
+            }
+        }
+
+    def write_har(self) -> None:
+        """Persist captured HTTP interactions as a HAR 1.2 JSON file when configured."""
+        if self.har_path is None:
+            return
+        with self.lock:
+            payload = self.build_har_document()
+            self.har_path.parent.mkdir(parents=True, exist_ok=True)
+            self.har_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    def record_har_entry(
+        self,
+        *,
+        started_at: float,
+        elapsed_ms: float,
+        method: str,
+        target_url: str,
+        req_headers: dict[str, str],
+        req_body: bytes,
+        status_code: int,
+        resp_headers: dict[str, str],
+        resp_body_text: str,
+        resp_chunks: list[str] | None = None,
+        is_streaming: bool = False,
+        is_base64: bool = False,
+        raw_resp_size: int | None = None,
+    ) -> None:
+        """Sanitize and record a single HTTP interaction into the HAR log."""
+        if self.har_path is None:
+            return
+
+        clean_url = sanitize_url(target_url)
+        clean_req_headers = sanitize_headers(req_headers)
+        clean_resp_headers = sanitize_headers(resp_headers)
+        req_text = req_body.decode("utf-8", errors="replace") if req_body else ""
+        clean_req_body = sanitize_body(req_text) if req_text else ""
+
+        if is_streaming and resp_chunks:
+            sanitized_chunks = sanitize_chunks(resp_chunks)
+            clean_resp_body = "".join(sanitized_chunks)
+            resp_size = (
+                raw_resp_size
+                if raw_resp_size is not None
+                else len("".join(resp_chunks).encode("utf-8"))
+            )
+        elif is_base64:
+            clean_resp_body = resp_body_text
+            resp_size = (
+                raw_resp_size if raw_resp_size is not None else len(resp_body_text.encode("utf-8"))
+            )
+        else:
+            clean_resp_body = sanitize_body(resp_body_text) if resp_body_text else ""
+            resp_size = (
+                raw_resp_size if raw_resp_size is not None else len(resp_body_text.encode("utf-8"))
+            )
+
+        req_mime = (
+            clean_req_headers.get("content-type", "application/octet-stream")
+            .split(";", 1)[0]
+            .strip()
+            or "application/octet-stream"
+        )
+        resp_mime = (
+            clean_resp_headers.get("content-type", "application/json").split(";", 1)[0].strip()
+            or "application/json"
+        )
+        query_items = [
+            {"name": k, "value": sanitize_string(v)}
+            for k, v in parse_qsl(urlsplit(clean_url).query, keep_blank_values=True)
+        ]
+
+        try:
+            status_text = HTTPStatus(status_code).phrase
+        except ValueError:
+            status_text = ""
+
+        rounded_ms = round(max(0.0, elapsed_ms), 3)
+        started_iso = datetime.fromtimestamp(started_at, tz=UTC).isoformat().replace("+00:00", "Z")
+
+        req_obj: dict[str, Any] = {
+            "method": method.upper(),
+            "url": clean_url,
+            "httpVersion": "HTTP/1.1",
+            "cookies": [],
+            "headers": [{"name": k, "value": v} for k, v in clean_req_headers.items()],
+            "queryString": query_items,
+            "headersSize": -1,
+            "bodySize": len(clean_req_body.encode("utf-8")),
+        }
+        if clean_req_body:
+            req_obj["postData"] = {"mimeType": req_mime, "text": clean_req_body}
+
+        content_obj: dict[str, Any] = {
+            "size": resp_size,
+            "mimeType": resp_mime,
+            "text": clean_resp_body,
+        }
+        if is_base64:
+            content_obj["encoding"] = "base64"
+
+        entry: dict[str, Any] = {
+            "startedDateTime": started_iso,
+            "time": rounded_ms,
+            "request": req_obj,
+            "response": {
+                "status": status_code,
+                "statusText": status_text,
+                "httpVersion": "HTTP/1.1",
+                "cookies": [],
+                "headers": [{"name": k, "value": v} for k, v in clean_resp_headers.items()],
+                "cookies_placeholder_removed": False,
+                "content": content_obj,
+                "redirectURL": "",
+                "headersSize": -1,
+                "bodySize": resp_size,
+            },
+            "cache": {},
+            "timings": {"send": 0, "wait": rounded_ms, "receive": 0},
+        }
+        entry["response"].pop("cookies_placeholder_removed", None)
+
+        with self.lock:
+            self.har_entries.append(entry)
+            if self.har_path is not None:
+                payload = self.build_har_document()
+                self.har_path.parent.mkdir(parents=True, exist_ok=True)
+                self.har_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
 def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
@@ -229,11 +373,14 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
 
         def _handle_live_record(self, method: str, req_body: bytes) -> None:
             target_url = config.resolve_target_url(self.path)
+            raw_req_headers = dict(self.headers.items())
             fwd_headers = {
                 k: v
                 for k, v in self.headers.items()
                 if k.lower() not in ("host", "content-length", "connection")
             }
+            started_wall = time.time()
+            started_perf = time.perf_counter()
             with httpx.Client(timeout=60.0) as client:
                 upstream_resp = client.request(
                     method=method,
@@ -241,6 +388,7 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     headers=fwd_headers,
                     content=req_body,
                 )
+            elapsed_ms = (time.perf_counter() - started_perf) * 1000.0
 
             raw_resp_headers = {k.lower(): v for k, v in upstream_resp.headers.items()}
             is_sse = "text/event-stream" in raw_resp_headers.get("content-type", "").lower()
@@ -255,7 +403,7 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
             recorded_req = RecordedRequest(
                 method=method,
                 url=sanitize_url(target_url),
-                headers=sanitize_headers(dict(self.headers.items())),
+                headers=sanitize_headers(raw_req_headers),
                 body=sanitize_body(req_body.decode("utf-8", errors="replace")),
                 request_key=req_key,
             )
@@ -277,6 +425,21 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     )
                 )
                 config.cassette.save()
+
+            config.record_har_entry(
+                started_at=started_wall,
+                elapsed_ms=elapsed_ms,
+                method=method,
+                target_url=target_url,
+                req_headers=raw_req_headers,
+                req_body=req_body,
+                status_code=upstream_resp.status_code,
+                resp_headers=raw_resp_headers,
+                resp_body_text=resp_text,
+                resp_chunks=chunks,
+                is_streaming=is_sse,
+                raw_resp_size=len(upstream_resp.content),
+            )
 
             self._send_recorded_response(
                 RecordedResponse(
@@ -308,6 +471,8 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     self._write_json_error(502, {"error": f"Upstream proxy error: {exc}"})
                 return
 
+            started_wall = time.time()
+            started_perf = time.perf_counter()
             entry = config.find_replay_match(method, self.path, req_body)
             if entry is None or entry.response is None:
                 self._write_json_error(
@@ -319,6 +484,27 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
+
+            elapsed_ms = (time.perf_counter() - started_perf) * 1000.0
+            target_url = config.resolve_target_url(self.path)
+            if not target_url.startswith(("http://", "https://")) and entry.request:
+                target_url = entry.request.url
+            resp = entry.response
+            config.record_har_entry(
+                started_at=started_wall,
+                elapsed_ms=elapsed_ms,
+                method=method,
+                target_url=target_url,
+                req_headers=dict(self.headers.items()),
+                req_body=req_body,
+                status_code=resp.status_code,
+                resp_headers=resp.headers,
+                resp_body_text=resp.body,
+                resp_chunks=resp.chunks,
+                is_streaming=resp.is_streaming,
+                is_base64=resp.is_base64,
+                raw_resp_size=len(resp.body_bytes()) if not resp.is_streaming else None,
+            )
 
             self._send_recorded_response(entry.response)
 
@@ -360,6 +546,7 @@ class RerunnerProxyServer:
         matching_strategy: MatchingStrategy = "strict",
         simulate_latency: bool = False,
         cors_origin: str | None = None,
+        har_path: Path | str | None = None,
     ) -> None:
         self.config = ProxyReplayConfig(
             cassette_path,
@@ -368,6 +555,7 @@ class RerunnerProxyServer:
             matching_strategy=matching_strategy,
             simulate_latency=simulate_latency,
             cors_origin=cors_origin,
+            har_path=har_path,
         )
         self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.config))
         self.host = host
@@ -390,7 +578,8 @@ class RerunnerProxyServer:
         return self
 
     def shutdown(self) -> None:
-        """Stop the server and close the listening socket cleanly."""
+        """Stop the server, flush any pending HAR export, and close the socket cleanly."""
+        self.config.write_har()
         self._httpd.shutdown()
         self._httpd.server_close()
         if self._thread is not None:

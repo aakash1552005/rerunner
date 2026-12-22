@@ -1377,6 +1377,57 @@ def merge(
     )
 
 
+def _run_proxy_command(
+    cassette_path: Path,
+    *,
+    host: str,
+    port: int,
+    mode: str,
+    upstream: str | None,
+    strategy: str,
+    simulate_latency: bool,
+    cors_origin: str | None,
+    har: Path | None,
+) -> None:
+    if strategy not in ("strict", "content", "fuzzy", "semantic"):
+        console.print(f"[bold red]Invalid matching strategy:[/] {strategy}")
+        raise typer.Exit(code=1)
+
+    try:
+        server = RerunnerProxyServer(
+            cassette_path,
+            host=host,
+            port=port,
+            mode=mode,
+            upstream_url=upstream,
+            matching_strategy=strategy,  # type: ignore[arg-type]
+            simulate_latency=simulate_latency,
+            cors_origin=cors_origin,
+            har_path=har,
+        )
+    except Exception as exc:
+        console.print(f"[bold red]Failed to start proxy server:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    har_line = f"\n[bold cyan]HAR Export:[/] {har}" if har is not None else ""
+    console.print(
+        Panel(
+            f"[bold cyan]Proxy URL:[/] {server.base_url}\n"
+            f"[bold cyan]Mode:[/] {server.config.effective_mode} ({len(server.config.cassette.entries)} steps)\n"
+            f"[bold cyan]Strategy:[/] {strategy}{har_line}\n"
+            f"[dim]Point Node/Go/Rust/Python SDKs via OPENAI_BASE_URL={server.base_url}/v1 "
+            f"or ANTHROPIC_BASE_URL={server.base_url}[/]",
+            title="⚡ Rerunner Universal Replay Proxy",
+            border_style="cyan",
+        )
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Shutting down Rerunner proxy...[/]")
+        server.shutdown()
+
+
 @app.command()
 def serve(
     cassette_path: Path = typer.Argument(..., help="Path to the cassette file (.jsonl, .zst, .gz)"),
@@ -1410,43 +1461,77 @@ def serve(
         "--cors-origin",
         help="Access-Control-Allow-Origin value for browser agents (e.g. '*' or 'http://localhost:3000'). Disabled by default.",
     ),
+    har: Path | None = typer.Option(
+        None,
+        "--har",
+        help="Export captured HTTP proxy traffic as a sanitized HAR 1.2 JSON file.",
+    ),
 ) -> None:
     """Start a cross-language HTTP/SSE replay proxy for TypeScript, Go, Rust, or browser agents."""
-    if strategy not in ("strict", "content", "fuzzy", "semantic"):
-        console.print(f"[bold red]Invalid matching strategy:[/] {strategy}")
-        raise typer.Exit(code=1)
-
-    try:
-        server = RerunnerProxyServer(
-            cassette_path,
-            host=host,
-            port=port,
-            mode=mode,
-            upstream_url=upstream,
-            matching_strategy=strategy,  # type: ignore[arg-type]
-            simulate_latency=simulate_latency,
-            cors_origin=cors_origin,
-        )
-    except Exception as exc:
-        console.print(f"[bold red]Failed to start proxy server:[/] {exc}")
-        raise typer.Exit(code=1) from exc
-
-    console.print(
-        Panel(
-            f"[bold cyan]Proxy URL:[/] {server.base_url}\n"
-            f"[bold cyan]Mode:[/] {server.config.effective_mode} ({len(server.config.cassette.entries)} steps)\n"
-            f"[bold cyan]Strategy:[/] {strategy}\n"
-            f"[dim]Point Node/Go/Rust/Python SDKs via OPENAI_BASE_URL={server.base_url}/v1 "
-            f"or ANTHROPIC_BASE_URL={server.base_url}[/]",
-            title="⚡ Rerunner Universal Replay Proxy",
-            border_style="cyan",
-        )
+    _run_proxy_command(
+        cassette_path,
+        host=host,
+        port=port,
+        mode=mode,
+        upstream=upstream,
+        strategy=strategy,
+        simulate_latency=simulate_latency,
+        cors_origin=cors_origin,
+        har=har,
     )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        console.print("\n[yellow]Shutting down Rerunner proxy...[/]")
-        server.shutdown()
+
+
+@app.command()
+def proxy(
+    cassette_path: Path = typer.Argument(..., help="Path to the cassette file (.jsonl, .zst, .gz)"),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind address for the proxy server."),
+    port: int = typer.Option(8080, "--port", "-p", min=0, max=65535, help="Port to listen on."),
+    mode: str = typer.Option(
+        "replay",
+        "--mode",
+        "-m",
+        help="Proxy operating mode: replay, record, or auto.",
+    ),
+    upstream: str | None = typer.Option(
+        None,
+        "--upstream",
+        "-u",
+        help="Upstream API base URL (e.g. https://api.openai.com) used when recording.",
+    ),
+    strategy: str = typer.Option(
+        "strict",
+        "--strategy",
+        "-s",
+        help="Request matching strategy: strict, content, fuzzy, or semantic.",
+    ),
+    simulate_latency: bool = typer.Option(
+        False,
+        "--simulate-latency",
+        help="Replay recorded SSE chunk delays in real time.",
+    ),
+    cors_origin: str | None = typer.Option(
+        None,
+        "--cors-origin",
+        help="Access-Control-Allow-Origin value for browser agents (e.g. '*' or 'http://localhost:3000'). Disabled by default.",
+    ),
+    har: Path | None = typer.Option(
+        None,
+        "--har",
+        help="Export captured HTTP proxy traffic as a sanitized HAR 1.2 JSON file.",
+    ),
+) -> None:
+    """Alias for ``rerunner serve`` starting the HTTP/SSE replay & record proxy."""
+    _run_proxy_command(
+        cassette_path,
+        host=host,
+        port=port,
+        mode=mode,
+        upstream=upstream,
+        strategy=strategy,
+        simulate_latency=simulate_latency,
+        cors_origin=cors_origin,
+        har=har,
+    )
 
 
 @app.command()
