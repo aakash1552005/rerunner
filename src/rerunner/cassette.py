@@ -1,14 +1,16 @@
-"""Cassette storage engine for streaming plain, gzip-compressed, and remote JSONL reading and writing."""
+"""Cassette storage engine for streaming plain, gzip/zstd-compressed, and remote JSONL reading and writing."""
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
+from itertools import chain
 import json
 from pathlib import Path
 import re
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
 from urllib.parse import urlsplit, urlunsplit
 
 from rerunner.integrity import compute_entry_hash, verify_cassette_integrity
@@ -28,6 +30,77 @@ if TYPE_CHECKING:
 
 class CassetteError(Exception):
     """Raised when cassette file operations fail or integrity is violated."""
+
+
+# A small input block limits the transient output of highly compressible frames.
+_ZSTD_READ_CHUNK_SIZE = 1024
+
+
+def _zstd_blocks(blocks: Iterator[bytes], uri: str) -> Iterator[bytes]:
+    """Decode consecutive frames and reject incomplete frames, even after a valid JSON line."""
+    try:
+        import zstandard as zstd  # type: ignore[import-untyped]
+    except ImportError as err:
+        raise CassetteError(
+            "zstandard is required to load .zst cassettes. Install it via `pip install zstandard`."
+        ) from err
+
+    # stream_reader can return EOF on truncated data. The incremental API
+    # distinguishes a completed frame from the input stream running dry.
+    dctx = zstd.ZstdDecompressor()
+    decoder = None
+    try:
+        for block in blocks:
+            while block:
+                if decoder is None:
+                    decoder = dctx.decompressobj()
+                if data := decoder.decompress(block):
+                    yield data
+                if not decoder.eof:
+                    break
+                block = decoder.unused_data
+                decoder = None
+    except zstd.ZstdError as err:
+        raise CassetteError(f"Cannot decompress {uri}: {err}") from err
+    if decoder is not None:
+        raise CassetteError(f"Truncated zstd frame in {uri}")
+
+
+class _BlockReader(io.RawIOBase):
+    """Adapt byte chunks to TextIOWrapper for incremental UTF-8 and newline handling."""
+
+    def __init__(self, blocks: Iterator[bytes]) -> None:
+        self.blocks = blocks
+        self.remaining = memoryview(b"")
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        if not self.remaining:
+            self.remaining = memoryview(next(self.blocks, b""))
+        n = min(len(buffer), len(self.remaining))
+        buffer[:n] = self.remaining[:n]
+        self.remaining = self.remaining[n:]
+        return n
+
+
+@contextlib.contextmanager
+def _open_cassette_text_stream(stream: BinaryIO, comp: str, uri: str) -> Iterator[TextIO]:
+    size = _ZSTD_READ_CHUNK_SIZE if comp == "zstd" else io.DEFAULT_BUFFER_SIZE
+    first = stream.read(size)
+    if not first:
+        raise CassetteError(f"Cassette file is empty: {uri}")
+    blocks: Iterator[bytes] = chain((first,), iter(lambda: stream.read(size), b""))
+    if comp == "zstd":
+        blocks = _zstd_blocks(blocks, uri)
+    with io.BufferedReader(_BlockReader(blocks)) as reader:
+        if comp == "gzip":
+            with gzip.open(reader, "rt", encoding="utf-8") as text:
+                yield text
+        else:
+            with io.TextIOWrapper(reader, encoding="utf-8") as text:
+                yield text
 
 
 _DIAGNOSTIC_URL_MAX_LEN = 200
@@ -198,59 +271,51 @@ class Cassette:
 
     @classmethod
     def load(cls, path: Path | str, verify_integrity: bool = True) -> Cassette:
-        """Load an existing plain, compressed (.zst, .gz), or remote cassette and optionally verify its cryptographic chain."""
+        """Load an existing plain, compressed (.zst, .gz), or remote cassette and optionally verify its cryptographic chain.
+
+        Local cassettes stream directly from disk without buffering the entire file
+        or decompressed payload in memory. Remote storage backends that only implement
+        ``read_bytes()`` buffer the compressed payload in memory while still streaming
+        decompression and JSONL line parsing incrementally.
+        """
         uri_str = str(path)
         backend = get_storage_backend(uri_str)
 
         if not backend.exists(uri_str):
             raise FileNotFoundError(f"Cassette file not found: {uri_str}")
 
-        raw_bytes = backend.read_bytes(uri_str)
-        if not raw_bytes:
-            raise CassetteError(f"Cassette file is empty: {uri_str}")
-
         comp = detect_compression(uri_str)
-        if comp == "gzip":
-            with gzip.open(io.BytesIO(raw_bytes), "rt", encoding="utf-8") as file:
-                lines = file.read().splitlines()
-        elif comp == "zstd":
+        with (
+            backend.open_read(uri_str) as stream,
+            _open_cassette_text_stream(stream, comp, uri_str) as text_stream,
+        ):
+            header_line = next(text_stream, None)
+            if header_line is None:
+                raise CassetteError(f"Cassette file has no valid lines: {uri_str}")
+
+            # Parse header
             try:
-                import zstandard as zstd  # type: ignore[import-untyped]
-            except ImportError as err:
-                raise CassetteError(
-                    "zstandard is required to load .zst cassettes. "
-                    "Install it via `pip install zstandard`."
-                ) from err
-            dctx = zstd.ZstdDecompressor()
-            decompressed = dctx.decompress(raw_bytes)
-            lines = decompressed.decode("utf-8").splitlines()
-        else:
-            lines = raw_bytes.decode("utf-8").splitlines()
-
-        if not lines:
-            raise CassetteError(f"Cassette file has no valid lines: {uri_str}")
-
-        # Parse header
-        try:
-            header_dict = json.loads(lines[0])
-            metadata = CassetteMetadata(**header_dict)
-        except Exception as exc:
-            raise CassetteError(f"Invalid cassette metadata header in {uri_str}: {exc}") from exc
-
-        cassette = cls(uri_str, metadata=metadata)
-
-        for line_num, line in enumerate(lines[1:], start=2):
-            line_str = line.strip()
-            if not line_str:
-                continue
-            try:
-                entry_dict = json.loads(line_str)
-                entry = CassetteEntry(**entry_dict)
-                cassette.entries.append(entry)
+                header_dict = json.loads(header_line)
+                metadata = CassetteMetadata(**header_dict)
             except Exception as exc:
                 raise CassetteError(
-                    f"Malformed entry on line {line_num} in {uri_str}: {exc}"
+                    f"Invalid cassette metadata header in {uri_str}: {exc}"
                 ) from exc
+
+            cassette = cls(uri_str, metadata=metadata)
+
+            for line_num, raw_line in enumerate(text_stream, start=2):
+                line_str = raw_line.strip()
+                if not line_str:
+                    continue
+                try:
+                    entry_dict = json.loads(line_str)
+                    entry = CassetteEntry(**entry_dict)
+                    cassette.entries.append(entry)
+                except Exception as exc:
+                    raise CassetteError(
+                        f"Malformed entry on line {line_num} in {uri_str}: {exc}"
+                    ) from exc
 
         if cassette.entries:
             cassette._last_hash = cassette.entries[-1].entry_hash

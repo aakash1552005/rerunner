@@ -442,3 +442,130 @@ def test_strict_order_preserves_content_fuzzy_key_semantics_and_pii_redactor(
         )
         == fuzzy_cassette.entries[0]
     )
+
+
+def _jsonl_payload(tmp_path: Path) -> tuple[Cassette, bytes]:
+    source = Cassette(tmp_path / "source.jsonl", metadata=CassetteMetadata(agent_id="synthetic"))
+    for step in range(1, 6):
+        entry = make_http_entry(step)
+        assert entry.response is not None
+        entry.response.body = json.dumps({"text": "café-你好-🚀" * 3000}, ensure_ascii=False)
+        source.append(entry)
+    rows = [source.metadata.model_dump_json(), *(e.model_dump_json() for e in source.entries)]
+    return source, "\r\n".join(rows).encode()
+
+
+def test_zstd_unknown_size_and_split_utf8(tmp_path: Path) -> None:
+    """A frame can finish inside a UTF-8 character, and the last line may lack a newline."""
+    zstd = pytest.importorskip("zstandard")
+    source, payload = _jsonl_payload(tmp_path)
+    split = payload.index("你".encode()) + 1
+    compressor = zstd.ZstdCompressor(write_content_size=False)
+    path = tmp_path / "unknown.jsonl.zst"
+    frame = compressor.compress(payload[:split])
+    assert zstd.get_frame_parameters(frame).content_size == zstd.CONTENTSIZE_UNKNOWN
+    path.write_bytes(frame + compressor.compress(payload[split:]))
+    loaded = Cassette.load(path)
+    assert loaded.metadata == source.metadata
+    assert loaded.entries == source.entries
+
+
+@pytest.mark.parametrize("checksum", [False, True])
+def test_zstd_rejects_partial_frames(tmp_path: Path, checksum: bool) -> None:
+    zstd = pytest.importorskip("zstandard")
+    _, payload = _jsonl_payload(tmp_path)
+    compressor = zstd.ZstdCompressor(write_content_size=False, write_checksum=checksum)
+    frame = compressor.compress(payload)
+    path = tmp_path / "truncated.jsonl.zst"
+    for bad in (
+        frame[:1],
+        frame[:8],
+        frame[: len(frame) // 2],
+        frame[:-1],
+        frame + b"\x28",
+        b"bad frame",
+    ):
+        path.write_bytes(bad)
+        with pytest.raises(CassetteError, match=r"(?i)truncat|decompress"):
+            Cassette.load(path)
+    path.write_bytes(compressor.compress(b""))
+    with pytest.raises(CassetteError, match="Cassette file has no valid lines"):
+        Cassette.load(path)
+
+
+def test_zstd_replay_uses_only_incremental_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rerunner.session import Session
+    from rerunner.storage import LocalStorageBackend
+
+    pytest.importorskip("zstandard")
+    source, _ = _jsonl_payload(tmp_path)
+    path = tmp_path / "replay.jsonl.zst"
+    source.save(path)
+
+    def no_whole_file_read(self: LocalStorageBackend, uri: str) -> bytes:
+        raise AssertionError(f"unexpected read_bytes({uri})")
+
+    monkeypatch.setattr(LocalStorageBackend, "read_bytes", no_whole_file_read)
+    with Session(path, mode="replay") as session:
+        assert session.cassette is not None
+        assert session.cassette.entries == source.entries
+
+
+def test_zstd_nonseekable_reads_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import io
+
+    from rerunner.storage import LocalStorageBackend
+
+    zstd = pytest.importorskip("zstandard")
+    source, payload = _jsonl_payload(tmp_path)
+    path = tmp_path / "stream.jsonl.zst"
+    path.touch()
+
+    class Stream(io.BytesIO):
+        def seek(self, *args: object, **kwargs: object) -> int:
+            raise AssertionError("cannot rewind")
+
+        def read(self, size: int = -1) -> bytes:
+            assert 0 < size <= 65536
+            return super().read(size)
+
+    stream = Stream(zstd.ZstdCompressor().compress(payload))
+    monkeypatch.setattr(
+        LocalStorageBackend, "open_read", lambda self, uri: contextlib.closing(stream)
+    )
+    assert Cassette.load(path).entries == source.entries
+    assert stream.closed
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.gz", ".jsonl.zst"])
+def test_stream_errors_preserve_line_numbers_and_close(
+    tmp_path: Path, suffix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import io
+
+    from rerunner.storage import LocalStorageBackend
+
+    path = tmp_path / f"bad{suffix}"
+    path.touch()
+    with pytest.raises(CassetteError, match="Cassette file is empty"):
+        Cassette.load(path)
+
+    payload = f"{CassetteMetadata().model_dump_json()}\n\nnot-json\n".encode()
+    if suffix.endswith(".gz"):
+        payload = gzip.compress(payload)
+    elif suffix.endswith(".zst"):
+        payload = pytest.importorskip("zstandard").ZstdCompressor().compress(payload)
+
+    stream = io.BytesIO(payload)
+    monkeypatch.setattr(
+        LocalStorageBackend, "open_read", lambda self, uri: contextlib.closing(stream)
+    )
+    with pytest.raises(CassetteError, match="Malformed entry on line 3"):
+        Cassette.load(path)
+    assert stream.closed

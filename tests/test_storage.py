@@ -140,3 +140,74 @@ def test_azure_blob_storage_backend_mocked() -> None:
     assert isinstance(
         get_storage_backend("azure://mycontainer/path.jsonl"), AzureBlobStorageBackend
     )
+
+
+def test_storage_backends_open_read_streams_and_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LocalStorageBackend, CachedRemoteBackend, and default BaseStorageBackend support streaming open_read()."""
+    from rerunner.storage import BaseStorageBackend, CachedRemoteBackend
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    # 1. LocalStorageBackend streams from disk (plain path and file:// URI) and closes on exit/error
+    local = LocalStorageBackend()
+    local_file = tmp_path / "streamed.jsonl.zst"
+    local_file.write_bytes(b"abcdef123456")
+
+    for uri in (str(local_file), local_file.as_uri()):
+        with local.open_read(uri) as stream:
+            assert stream.read(6) == b"abcdef"
+            assert stream.read() == b"123456"
+            assert not stream.closed
+        assert stream.closed
+
+    with (
+        pytest.raises(RuntimeError, match="boom"),
+        local.open_read(str(local_file)) as err_stream,
+    ):
+        _ = err_stream.read(2)
+        raise RuntimeError("boom")
+    assert err_stream.closed
+
+    with (
+        pytest.raises(FileNotFoundError, match="Local cassette file not found"),
+        local.open_read(str(tmp_path / "missing.jsonl.zst")),
+    ):
+        pass
+
+    # 2. Default BaseStorageBackend.open_read wraps read_bytes() in a closeable BytesIO stream
+    class ReadOnlyRemote(BaseStorageBackend):
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def read_bytes(self, uri: str) -> bytes:
+            self.reads += 1
+            return b"remote-payload"
+
+        def write_bytes(self, uri: str, data: bytes) -> None:
+            raise NotImplementedError
+
+        def exists(self, uri: str) -> bool:
+            return True
+
+        def delete(self, uri: str) -> None:
+            raise NotImplementedError
+
+    remote = ReadOnlyRemote()
+    with remote.open_read("s3://bucket/a.jsonl.zst") as remote_stream:
+        assert remote_stream.read() == b"remote-payload"
+    assert remote_stream.closed
+    assert remote.reads == 1
+
+    # 3. CachedRemoteBackend streams from disk cache on cache hit without re-fetching remote
+    cached = CachedRemoteBackend(remote, cache_dir=tmp_path / "cache")
+    with cached.open_read("s3://bucket/cached.jsonl.zst") as first_stream:
+        assert first_stream.read() == b"remote-payload"
+    assert first_stream.closed
+    assert remote.reads == 2
+
+    with cached.open_read("s3://bucket/cached.jsonl.zst") as second_stream:
+        assert second_stream.read() == b"remote-payload"
+    assert second_stream.closed
+    assert remote.reads == 2
