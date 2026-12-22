@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -192,6 +193,9 @@ def test_proxy_server_replay_and_empty_har_export(tmp_path: Path) -> None:
     assert "data: [DONE]" in entries[0]["response"]["content"]["text"]
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+
+
 def test_cli_proxy_and_serve_support_har_flag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -199,7 +203,7 @@ def test_cli_proxy_and_serve_support_har_flag(
     for subcmd in ("proxy", "serve"):
         help_res = runner.invoke(app, [subcmd, "--help"])
         assert help_res.exit_code == 0, help_res.output
-        assert "--har" in help_res.output
+        assert "--har" in _ANSI_ESCAPE_RE.sub("", help_res.output)
 
     cassette = Cassette(tmp_path / "cli.jsonl")
     cassette.save()
