@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from rerunner.sanitizer import (
     _is_luhn_valid,
     _is_probable_ip,
     find_sensitive_leaks,
+    get_config_redact_patterns,
     get_env_redact_patterns,
     sanitize_body,
     sanitize_buffered_response,
@@ -1362,3 +1364,93 @@ def test_sanitize_buffered_response_utf8_and_binary_paths() -> None:
 def test_sanitize_url_query_with_plain_pii_fragment() -> None:
     url = "https://user:pass@example.com/alice@example.com?q=ok#bob@example.com"
     assert sanitize_url(url) == "https://example.com/[REDACTED_EMAIL]?q=ok#[REDACTED_EMAIL]"
+
+
+def test_config_custom_patterns_redact_and_audit_cassettes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rerunner.cassette import Cassette
+    from rerunner.cassette_ops import scrub_cassette_file, verify_cassette_report
+    from rerunner.models import CassetteEntry, CassetteMetadata, RecordedRequest, RecordedResponse
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "rerunner.toml").write_text(
+        "[sanitizer]\n"
+        "custom_patterns = [\n"
+        '    { pattern = "CORP_SECRET_[A-Z0-9]+", replacement = "[REDACTED_CORP]" },\n'
+        '    "INT_TOK_[0-9]{4}",\n'
+        "]\n",
+        encoding="utf-8",
+    )
+
+    assert len(get_config_redact_patterns()) == 2
+    assert (
+        sanitize_string("hdr CORP_SECRET_ABC99 and INT_TOK_1234")
+        == "hdr [REDACTED_CORP] and [REDACTED]"
+    )
+    assert sanitize_headers({"x-corp": "CORP_SECRET_XYZ1", "ok": "safe"}) == {
+        "x-corp": "[REDACTED_CORP]",
+        "ok": "safe",
+    }
+    assert sanitize_url("https://api.example.com/v1?tok=INT_TOK_9999&keep=1") == (
+        "https://api.example.com/v1?tok=%5BREDACTED%5D&keep=1"
+    )
+    assert sanitize_payload({"nested": ["CORP_SECRET_A1"]}) == {"nested": ["[REDACTED_CORP]"]}
+    assert (
+        "".join(sanitize_chunks(["prefix CORP_", "SECRET_99 suffix"]))
+        == "prefix [REDACTED_CORP] suffix"
+    )
+
+    b64_payload, is_b64 = sanitize_buffered_response(b"\x89PNG\r\nCORP_SECRET_BIN9\xff\xfe")
+    assert is_b64 is True
+    assert b"[REDACTED_CORP]" in base64.b64decode(b64_payload)
+
+    pseudonymizer = Pseudonymizer("seed-1")
+    assert "[REDACTED_CORP]" in sanitize_string(
+        "CORP_SECRET_PSEUDO1 alice@example.com", pseudonymizer=pseudonymizer
+    )
+
+    cassette_path = tmp_path / "leak.jsonl"
+    cassette = Cassette(cassette_path, metadata=CassetteMetadata(sanitized=False))
+    cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            request=RecordedRequest(
+                method="POST",
+                url="https://api.example.com/run",
+                headers={"x-custom": "CORP_SECRET_LEAK42"},
+                body='{"token":"INT_TOK_4242"}',
+            ),
+            response=RecordedResponse(status_code=200, body="ok"),
+        )
+    )
+    cassette.save()
+
+    report = verify_cassette_report(cassette_path, strict_security=True)
+    assert report["security_passed"] is False
+    assert "Found unredacted pattern matching REDACTED_CORP" in report["leaks"]
+    assert "Found unredacted pattern matching REDACTED" in report["leaks"]
+
+    scrub_cassette_file(cassette_path)
+    clean_report = verify_cassette_report(cassette_path, strict_security=True)
+    assert clean_report["security_passed"] is True
+    assert clean_report["leaks"] == []
+
+
+def test_env_and_pyproject_sanitizer_patterns_combine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n\n'
+        "[tool.rerunner.sanitizer]\n"
+        'custom_patterns = [{ pattern = "CFG_[0-9]+", replacement = "[REDACTED_CFG]" }]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RERUNNER_REDACT_PATTERNS", json.dumps(["ENV_[0-9]+"]))
+
+    assert sanitize_string("CFG_12 and ENV_34") == "[REDACTED_CFG] and [REDACTED]"
+    leaks = find_sensitive_leaks({"a": "CFG_99", "b": "ENV_88"})
+    assert "Found unredacted pattern matching REDACTED_CFG" in leaks
+    assert "Found unredacted pattern matching REDACTED" in leaks

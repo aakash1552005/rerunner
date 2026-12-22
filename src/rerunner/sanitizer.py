@@ -170,6 +170,15 @@ def get_env_redact_patterns() -> list[tuple[re.Pattern[str], str]]:
     return patterns
 
 
+def get_config_redact_patterns(
+    start: os.PathLike[str] | str | None = None,
+) -> list[tuple[re.Pattern[str], str]]:
+    """Load compiled custom redaction patterns from rerunner.toml or pyproject.toml."""
+    from rerunner.config import config_sanitizer_patterns
+
+    return config_sanitizer_patterns(os.fspath(start) if start is not None else None)
+
+
 def sanitize_string(
     text: str,
     custom_patterns: list[tuple[re.Pattern[str], str]] | None = None,
@@ -210,13 +219,16 @@ def sanitize_string(
     for pattern, replacement in SECRET_PATTERNS:
         sanitized = pattern.sub(replacement, sanitized)
 
-    # Apply custom user patterns and environment variable patterns
+    # Apply custom user patterns, environment variable patterns, and project config patterns
     all_custom: list[tuple[re.Pattern[str], str]] = []
     if custom_patterns:
         all_custom.extend(custom_patterns)
     env_patterns = get_env_redact_patterns()
     if env_patterns:
         all_custom.extend(env_patterns)
+    config_patterns = get_config_redact_patterns()
+    if config_patterns:
+        all_custom.extend(config_patterns)
 
     for pattern, replacement in all_custom:
         sanitized = pattern.sub(replacement, sanitized)
@@ -631,7 +643,12 @@ def find_sensitive_leaks(
                 _collect_strings(item)
 
     _collect_strings(data)
-    patterns = SECRET_PATTERNS + (custom_patterns or []) + get_env_redact_patterns()
+    patterns = (
+        SECRET_PATTERNS
+        + (custom_patterns or [])
+        + get_env_redact_patterns()
+        + get_config_redact_patterns()
+    )
 
     for text in text_to_scan:
         for match in _CARD_REGEX.finditer(text):
@@ -902,7 +919,9 @@ def _sanitize_with_pseudonyms(
     for pattern, replacement in SECRET_PATTERNS:
         if replacement not in _PII_REPLACEMENTS:
             text = pattern.sub(replacement, text)
-    for pattern, replacement in (custom_patterns or []) + get_env_redact_patterns():
+    for pattern, replacement in (
+        (custom_patterns or []) + get_env_redact_patterns() + get_config_redact_patterns()
+    ):
         text = pattern.sub(replacement, text)
 
     def replace(match: re.Match[str]) -> str:
