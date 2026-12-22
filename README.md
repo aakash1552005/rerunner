@@ -646,8 +646,11 @@ rerunner verify cassettes/
 # Export cassette into OpenTelemetry (OTel) OTLP trace JSON format
 rerunner export-otel session.jsonl -o session.otel.json
 
-# Export recorded conversations into fine-tuning & evaluation datasets (OpenAI / ShareGPT / Alpaca)
+# Export recorded conversations into fine-tuning & evaluation datasets
+# Formats: openai, sharegpt, huggingface, promptfoo, deepeval
 rerunner export-eval session.jsonl -o session.eval.jsonl --format openai
+rerunner export-eval session.jsonl -o session.promptfoo.yaml --format promptfoo
+rerunner export-eval session.jsonl -o session.deepeval.json --format deepeval
 
 # Visually play back agent execution steps in terminal with Rich styling
 rerunner play session.jsonl
@@ -724,6 +727,58 @@ This posts OTLP JSON traces and, when measured, per-tool
 delta histograms in seconds. Use `rerunner.otel.export_tool_metrics` for offline
 inspection. Review agent, tool and model names before sharing. A second export
 can duplicate samples. A failed metrics POST does not roll back an accepted trace.
+
+### Exporting cassettes to Promptfoo and DeepEval
+
+Export recorded OpenAI, Anthropic, or Gemini chat and tool-calling turns directly into
+Promptfoo test suites (YAML 1.2) or DeepEval `LLMTestCase` JSON fixtures using the CLI or
+Python helpers (`export_promptfoo`, `export_deepeval`):
+
+```bash
+rerunner export-eval session.jsonl --format promptfoo -o tests.promptfoo.yaml
+rerunner export-eval session.jsonl --format deepeval -o cases.deepeval.json
+```
+
+```python
+from rerunner.eval_exporter import export_deepeval, export_promptfoo
+
+export_promptfoo("session.jsonl", "tests.promptfoo.yaml")
+export_deepeval("session.jsonl", "cases.deepeval.json")
+```
+
+Load the exported Promptfoo file directly from `promptfooconfig.yaml`:
+
+```yaml
+prompts:
+  - "{{messages}}"
+providers:
+  - openai:gpt-4o
+tests: tests.promptfoo.yaml
+```
+
+Use your own `run_agent` function to supply `actual_output`. DeepEval reads the recorded
+answer and tool calls as `expected_output` and `expected_tools`.
+
+```python
+import json
+from pathlib import Path
+from deepeval.test_case import LLMTestCase, ToolCall
+
+raw_cases = json.loads(Path("cases.deepeval.json").read_text(encoding="utf-8"))
+test_cases = []
+for item in raw_cases:
+    kwargs = dict(item)
+    if "expected_tools" in kwargs:
+        kwargs["expected_tools"] = [ToolCall(**t) for t in kwargs["expected_tools"]]
+    test_cases.append(LLMTestCase(**kwargs, actual_output=run_agent(item["input"])))
+```
+
+Exported Promptfoo and DeepEval fixtures preserve system instructions, normalized message
+history, tool arguments/results, and tool-only responses (including OpenAI `content: null`),
+and omit HTTP headers and request URLs. Review message content and tool arguments for
+sensitive data before sharing an export. For tool-only responses the Promptfoo equality
+check expects a JSON string containing the ordered tool names and arguments. Adapt your
+provider output to that format before running the assertion.
 
 ### Synthetic cassette fault injection
 
