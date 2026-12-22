@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.16](https://github.com/aakash1552005/rerunner/compare/v0.3.15...v0.3.16) (2026-12-22)
+
+
+### Features
+
+* **otel:** export measured tool latency and GenAI usage over OTLP/HTTP ([#253](https://github.com/aakash1552005/rerunner/issues/253)) ([2455e33](https://github.com/aakash1552005/rerunner/commit/2455e330f097fbd256b719e103e1e83bc4b8cb5b))
+* **proxy:** add --har export option to RerunnerProxyServer and CLI ([#255](https://github.com/aakash1552005/rerunner/issues/255)) ([83f2b0b](https://github.com/aakash1552005/rerunner/commit/83f2b0b8a61ebb6d329bf1dc5c57bfa61c32282a))
+* **sanitizer:** support custom patterns in pyproject.toml and rerunner.toml ([#251](https://github.com/aakash1552005/rerunner/issues/251)) ([5ca3a29](https://github.com/aakash1552005/rerunner/commit/5ca3a293095b0b4f98d9c60f16bea9fe830dd2ee))
+
+
+### Bug Fixes
+
+* **patchers:** preserve request options in requests and aiohttp patchers and add unit tests ([#246](https://github.com/aakash1552005/rerunner/issues/246)) ([41cbce1](https://github.com/aakash1552005/rerunner/commit/41cbce18cbb8ec08188398f286c478eb8fab7812))
+* **side-effects:** match sanitized arguments and redact recorded tool errors ([#248](https://github.com/aakash1552005/rerunner/issues/248)) ([6a1a1bd](https://github.com/aakash1552005/rerunner/commit/6a1a1bda128891a3d84434ff15b1cce13b2e1bab))
+
+
+### Performance Improvements
+
+* **storage:** stream compressed cassettes through incremental JSONL parsing ([#252](https://github.com/aakash1552005/rerunner/issues/252)) ([641edf7](https://github.com/aakash1552005/rerunner/commit/641edf7eba5ca7ac505fea3e6159d65abba5af6a))
+
 ## [0.3.15](https://github.com/aakash1552005/rerunner/compare/v0.3.14...v0.3.15) (2026-12-20)
 
 
