@@ -693,6 +693,38 @@ The original request matching keys are retained, as in ordinary scrub, so replay
 with the original test requests remains possible; this does not re-key requests
 for a new pseudonymized input corpus. `--dry-run` does not write output.
 
+### Observed OpenTelemetry data
+
+`export-otel` stays file-only. New `@record_tool`, `@side_effect` and live MCP calls store a monotonic
+`tool_duration_ns` alongside the call start timestamp. The optional key is omitted
+when unknown, preserving existing hash chains. Use an updated reader for newly
+timed recordings. Older entries and calls without timing evidence become point
+spans marked `rerunner.timing=unknown` and contribute no latency samples.
+This includes simulated MCP results and opaque LlamaIndex recordings.
+The session span bounds the recorded events. It does not measure total runtime.
+
+For OpenAI Chat Completions, Responses (including complete terminal SSE events)
+and Anthropic Messages JSON, available model and usage attributes come from
+the recording. Missing or invalid usage is never estimated. Recorded cache
+tokens are included once.
+
+After the session ends, use a trusted collector explicitly:
+
+```python
+import httpx
+from rerunner import Cassette
+from rerunner.otel import send_otlp
+
+with httpx.Client(base_url="http://localhost:4318") as client:
+    send_otlp(Cassette.load("session.jsonl"), client=client)
+```
+
+This posts OTLP JSON traces and, when measured, per-tool
+[`gen_ai.execute_tool.duration`](https://github.com/open-telemetry/semantic-conventions-genai/blob/2094b1f7788e73dad56a0d13de1a430dbd6f3712/docs/gen-ai/registry/metrics/gen_ai.execute_tool.duration.md)
+delta histograms in seconds. Use `rerunner.otel.export_tool_metrics` for offline
+inspection. Review agent, tool and model names before sharing. A second export
+can duplicate samples. A failed metrics POST does not roll back an accepted trace.
+
 ### Synthetic cassette fault injection
 
 ```bash

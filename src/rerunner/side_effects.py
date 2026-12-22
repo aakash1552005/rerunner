@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 import threading
+from time import perf_counter_ns, time
 import typing
 from collections.abc import Callable
 from pathlib import Path
@@ -244,13 +245,18 @@ def side_effect(name: str | None = None) -> Callable[[F], F]:
                     f"Side effects fail closed during replay to prevent unauthorized live execution."
                 )
 
+            timestamp = time()
+            start = perf_counter_ns()
             result = func(*args, **kwargs)
+            duration = perf_counter_ns() - start
 
             if cassette is not None and mode in ("record", "fork", "auto"):
                 cleaned_args, cleaned_kwargs = _clean_arguments(args, kwargs)
                 cleaned_result = sanitize_payload(result)
 
                 entry = CassetteEntry(
+                    timestamp=timestamp,
+                    tool_duration_ns=duration,
                     step=step,
                     entry_type="side_effect",
                     side_effect_name=fn_name,
@@ -294,13 +300,18 @@ def side_effect(name: str | None = None) -> Callable[[F], F]:
                     f"Side effects fail closed during replay to prevent unauthorized live execution."
                 )
 
+            timestamp = time()
+            start = perf_counter_ns()
             result = await func(*args, **kwargs)
+            duration = perf_counter_ns() - start
 
             if cassette is not None and mode in ("record", "fork", "auto"):
                 cleaned_args, cleaned_kwargs = _clean_arguments(args, kwargs)
                 cleaned_result = sanitize_payload(result)
 
                 entry = CassetteEntry(
+                    timestamp=timestamp,
+                    tool_duration_ns=duration,
                     step=step,
                     entry_type="side_effect",
                     side_effect_name=fn_name,
@@ -377,17 +388,22 @@ def record_tool(
 
                 # Record mode execution
                 exc: Exception | None = None
+                timestamp = time()
+                start = perf_counter_ns()
                 try:
                     result = func(*args, **kwargs)
                 except Exception as e:
                     exc = e
                     result = None
+                duration = perf_counter_ns() - start
 
                 cleaned_args, cleaned_kwargs = _clean_arguments(args, kwargs)
                 cleaned_result = sanitize_payload(result) if exc is None else None
                 exc_str = sanitize_string(str(exc)) if exc is not None else None
 
                 entry = CassetteEntry(
+                    timestamp=timestamp,
+                    tool_duration_ns=duration,
                     step=step,
                     entry_type="tool",
                     side_effect_name=fn_name,
@@ -430,17 +446,22 @@ def record_tool(
                     )
 
                 exc: Exception | None = None
+                timestamp = time()
+                start = perf_counter_ns()
                 try:
                     result = await func(*args, **kwargs)
                 except Exception as e:
                     exc = e
                     result = None
+                duration = perf_counter_ns() - start
 
                 cleaned_args, cleaned_kwargs = _clean_arguments(args, kwargs)
                 cleaned_result = sanitize_payload(result) if exc is None else None
                 exc_str = sanitize_string(str(exc)) if exc is not None else None
 
                 entry = CassetteEntry(
+                    timestamp=timestamp,
+                    tool_duration_ns=duration,
                     step=step,
                     entry_type="tool",
                     side_effect_name=fn_name,
