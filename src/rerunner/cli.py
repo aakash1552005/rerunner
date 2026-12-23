@@ -597,26 +597,34 @@ def export_eval(
         None,
         "--output",
         "-o",
-        help="Destination path for exported JSONL file. Defaults to <cassette>.eval.jsonl",
+        help="Destination path for exported file. Defaults to <cassette>.eval.jsonl (or .promptfoo.yaml / .deepeval.json)",
     ),
     format_type: str = typer.Option(
         "openai",
         "--format",
         "-f",
-        help="Evaluation dataset format: 'openai' (chat jsonl), 'sharegpt', or 'huggingface' (alpaca)",
+        help="Evaluation dataset format: 'openai', 'sharegpt', 'huggingface', 'promptfoo', or 'deepeval'",
     ),
 ) -> None:
     """Export recorded conversations from cassettes into LLM fine-tuning and evaluation datasets."""
     from rerunner.eval_exporter import export_cassette_to_eval_format
 
+    supported_formats = ("openai", "sharegpt", "huggingface", "promptfoo", "deepeval")
+    default_suffixes = {
+        "promptfoo": ".promptfoo.yaml",
+        "deepeval": ".deepeval.json",
+    }
+
     try:
-        if format_type not in ("openai", "sharegpt", "huggingface"):
+        if format_type not in supported_formats:
             console.print(
-                f"[bold red]Unsupported format '[/]{format_type}[bold red]'. Must be 'openai', 'sharegpt', or 'huggingface'.[/]"
+                f"[bold red]Unsupported format '[/]{format_type}[bold red]'. Must be 'openai', 'sharegpt', 'huggingface', 'promptfoo', or 'deepeval'.[/]"
             )
             raise typer.Exit(code=1)
 
-        target = output_path or cassette_path.with_suffix(".eval.jsonl")
+        target = output_path or cassette_path.with_suffix(
+            default_suffixes.get(format_type, ".eval.jsonl")
+        )
         result = export_cassette_to_eval_format(cassette_path, target, format_type=format_type)  # type: ignore[arg-type]
 
         console.print(
@@ -625,11 +633,13 @@ def export_eval(
                 f"[bold cyan]Source:[/] {cassette_path}\n"
                 f"[bold cyan]Destination:[/] {target}\n"
                 f"[bold cyan]Total Records:[/] {result['exported_records']}\n"
-                f"[dim]Ready for fine-tuning, OpenAI evals, or Hugging Face dataset loading.[/]",
+                f"[dim]Ready for fine-tuning, OpenAI evals, Promptfoo, DeepEval, or Hugging Face dataset loading.[/]",
                 title="🎯 LLM Eval & Fine-Tuning Export",
                 border_style="green",
             )
         )
+    except typer.Exit:
+        raise
     except Exception as exc:
         console.print(f"[bold red]Error exporting eval dataset:[/] {exc}")
         sys.exit(1)
