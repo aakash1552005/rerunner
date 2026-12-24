@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
 from http import HTTPStatus
 import json
 import threading
@@ -40,6 +42,41 @@ HOP_BY_HOP_HEADERS = {
 }
 
 
+def _normalize_host_patterns(patterns: Sequence[str] | None) -> tuple[str, ...]:
+    if not patterns:
+        return ()
+    out: list[str] = []
+    for raw in patterns:
+        pat = raw.strip().lower()
+        if pat:
+            out.append(pat)
+    return tuple(out)
+
+
+def _extract_host_and_port(host_or_url: str) -> tuple[str | None, int | None]:
+    if not host_or_url or host_or_url.startswith("/"):
+        return (None, None)
+    target = host_or_url if "://" in host_or_url else f"http://{host_or_url}"
+    try:
+        parsed = urlsplit(target)
+    except ValueError:
+        return (None, None)
+    return (parsed.hostname.lower() if parsed.hostname else None, parsed.port)
+
+
+def _host_matches_pattern(hostname: str, port: int | None, pattern: str) -> bool:
+    if (
+        port is not None
+        and ":" in pattern
+        and not (pattern.startswith("[") and pattern.endswith("]"))
+    ):
+        formatted = f"[{hostname}]:{port}" if ":" in hostname else f"{hostname}:{port}"
+        if fnmatchcase(formatted, pattern):
+            return True
+    bare_pattern = pattern[1:-1] if pattern.startswith("[") and pattern.endswith("]") else pattern
+    return fnmatchcase(hostname, bare_pattern)
+
+
 class ProxyReplayConfig:
     """Thread-safe shared state for ``RerunnerProxyServer``."""
 
@@ -54,6 +91,8 @@ class ProxyReplayConfig:
         verify_integrity: bool = False,
         cors_origin: str | None = None,
         har_path: Path | str | None = None,
+        allow_hosts: Sequence[str] | None = None,
+        deny_hosts: Sequence[str] | None = None,
     ) -> None:
         if mode not in ("replay", "record", "auto"):
             raise ValueError("mode must be one of: replay, record, auto")
@@ -65,6 +104,8 @@ class ProxyReplayConfig:
         self.simulate_latency = simulate_latency
         self.cors_origin = cors_origin
         self.har_path = Path(har_path) if har_path is not None else None
+        self.allow_hosts = _normalize_host_patterns(allow_hosts)
+        self.deny_hosts = _normalize_host_patterns(deny_hosts)
         self.har_entries: list[dict[str, Any]] = []
         self.lock = threading.Lock()
 
@@ -90,6 +131,22 @@ class ProxyReplayConfig:
                     )
                 self.cassette = Cassette(cassette_path)
                 self.effective_mode = "record"
+
+    def is_host_allowed(self, host_or_url: str) -> bool:
+        """Return whether ``host_or_url`` should be recorded/replayed instead of passed through.
+
+        ``deny_hosts`` always takes precedence over ``allow_hosts``.
+        """
+        if not self.deny_hosts and not self.allow_hosts:
+            return True
+        hostname, port = _extract_host_and_port(host_or_url)
+        if hostname is None:
+            return False
+        if any(_host_matches_pattern(hostname, port, pat) for pat in self.deny_hosts):
+            return False
+        if self.allow_hosts:
+            return any(_host_matches_pattern(hostname, port, pat) for pat in self.allow_hosts)
+        return True
 
     def resolve_target_url(self, request_path: str) -> str:
         """Build full upstream URL from incoming proxy request path."""
@@ -371,8 +428,9 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(payload)
 
-        def _handle_live_record(self, method: str, req_body: bytes) -> None:
-            target_url = config.resolve_target_url(self.path)
+        def _forward_upstream(
+            self, method: str, target_url: str, req_body: bytes
+        ) -> tuple[httpx.Response, dict[str, str], float, float]:
             raw_req_headers = dict(self.headers.items())
             fwd_headers = {
                 k: v
@@ -389,6 +447,44 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                     content=req_body,
                 )
             elapsed_ms = (time.perf_counter() - started_perf) * 1000.0
+            return upstream_resp, raw_req_headers, started_wall, elapsed_ms
+
+        def _send_upstream_passthrough(self, upstream_resp: httpx.Response) -> None:
+            raw_resp_headers = {k.lower(): v for k, v in upstream_resp.headers.items()}
+            if "text/event-stream" in raw_resp_headers.get("content-type", "").lower():
+                resp_text = upstream_resp.text
+                chunks = [line + "\n" for line in resp_text.splitlines()] if resp_text else []
+                self._send_recorded_response(
+                    RecordedResponse(
+                        status_code=upstream_resp.status_code,
+                        headers=raw_resp_headers,
+                        body=resp_text,
+                        chunks=chunks,
+                        is_streaming=True,
+                    )
+                )
+                return
+
+            self.send_response(upstream_resp.status_code)
+            self._send_cors_headers()
+            for k, v in upstream_resp.headers.items():
+                if k.lower() in HOP_BY_HOP_HEADERS:
+                    continue
+                self.send_header(k, v)
+            payload = upstream_resp.content
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _handle_passthrough(self, method: str, target_url: str, req_body: bytes) -> None:
+            upstream_resp, _, _, _ = self._forward_upstream(method, target_url, req_body)
+            self._send_upstream_passthrough(upstream_resp)
+
+        def _handle_live_record(self, method: str, req_body: bytes) -> None:
+            target_url = config.resolve_target_url(self.path)
+            upstream_resp, raw_req_headers, started_wall, elapsed_ms = self._forward_upstream(
+                method, target_url, req_body
+            )
 
             raw_resp_headers = {k.lower(): v for k, v in upstream_resp.headers.items()}
             is_sse = "text/event-stream" in raw_resp_headers.get("content-type", "").lower()
@@ -464,6 +560,16 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
                 return
 
             req_body = self._read_request_body()
+            target_url = config.resolve_target_url(self.path)
+            if target_url.startswith(("http://", "https://")) and not config.is_host_allowed(
+                target_url
+            ):
+                try:
+                    self._handle_passthrough(method, target_url, req_body)
+                except Exception as exc:
+                    self._write_json_error(502, {"error": f"Upstream proxy error: {exc}"})
+                return
+
             if config.effective_mode == "record":
                 try:
                     self._handle_live_record(method, req_body)
@@ -547,6 +653,8 @@ class RerunnerProxyServer:
         simulate_latency: bool = False,
         cors_origin: str | None = None,
         har_path: Path | str | None = None,
+        allow_hosts: Sequence[str] | None = None,
+        deny_hosts: Sequence[str] | None = None,
     ) -> None:
         self.config = ProxyReplayConfig(
             cassette_path,
@@ -556,6 +664,8 @@ class RerunnerProxyServer:
             simulate_latency=simulate_latency,
             cors_origin=cors_origin,
             har_path=har_path,
+            allow_hosts=allow_hosts,
+            deny_hosts=deny_hosts,
         )
         self._httpd = ThreadingHTTPServer((host, port), _make_handler(self.config))
         self.host = host

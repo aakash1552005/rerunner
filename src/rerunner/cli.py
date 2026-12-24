@@ -1398,6 +1398,8 @@ def _run_proxy_command(
     simulate_latency: bool,
     cors_origin: str | None,
     har: Path | None,
+    allow_host: list[str] | None = None,
+    deny_host: list[str] | None = None,
 ) -> None:
     if strategy not in ("strict", "content", "fuzzy", "semantic"):
         console.print(f"[bold red]Invalid matching strategy:[/] {strategy}")
@@ -1414,6 +1416,8 @@ def _run_proxy_command(
             simulate_latency=simulate_latency,
             cors_origin=cors_origin,
             har_path=har,
+            allow_hosts=allow_host,
+            deny_hosts=deny_host,
         )
     except Exception as exc:
         console.print(f"[bold red]Failed to start proxy server:[/] {exc}")
@@ -1476,6 +1480,16 @@ def serve(
         "--har",
         help="Export captured HTTP proxy traffic as a sanitized HAR 1.2 JSON file.",
     ),
+    allow_host: list[str] | None = typer.Option(
+        None,
+        "--allow-host",
+        help="Repeatable host or glob pattern (e.g. '*.openai.com') to record/replay; other hosts pass through.",
+    ),
+    deny_host: list[str] | None = typer.Option(
+        None,
+        "--deny-host",
+        help="Repeatable host or glob pattern to pass through without recording (takes precedence over --allow-host).",
+    ),
 ) -> None:
     """Start a cross-language HTTP/SSE replay proxy for TypeScript, Go, Rust, or browser agents."""
     _run_proxy_command(
@@ -1488,6 +1502,8 @@ def serve(
         simulate_latency=simulate_latency,
         cors_origin=cors_origin,
         har=har,
+        allow_host=allow_host,
+        deny_host=deny_host,
     )
 
 
@@ -1529,6 +1545,16 @@ def proxy(
         "--har",
         help="Export captured HTTP proxy traffic as a sanitized HAR 1.2 JSON file.",
     ),
+    allow_host: list[str] | None = typer.Option(
+        None,
+        "--allow-host",
+        help="Repeatable host or glob pattern (e.g. '*.openai.com') to record/replay; other hosts pass through.",
+    ),
+    deny_host: list[str] | None = typer.Option(
+        None,
+        "--deny-host",
+        help="Repeatable host or glob pattern to pass through without recording (takes precedence over --allow-host).",
+    ),
 ) -> None:
     """Alias for ``rerunner serve`` starting the HTTP/SSE replay & record proxy."""
     _run_proxy_command(
@@ -1541,6 +1567,8 @@ def proxy(
         simulate_latency=simulate_latency,
         cors_origin=cors_origin,
         har=har,
+        allow_host=allow_host,
+        deny_host=deny_host,
     )
 
 
