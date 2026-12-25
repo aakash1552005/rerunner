@@ -269,6 +269,48 @@ def test_cli_cost_json_and_inspect_filters_and_html_trace(tmp_path: Path) -> Non
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
 
 
+def test_export_trace_includes_nested_previews_and_relative_token_meters(tmp_path: Path) -> None:
+    path = _create_proxy_cassette(tmp_path / "usage.jsonl")
+    cassette = Cassette.load(path)
+    cassette.append_entry(
+        CassetteEntry(
+            step=4,
+            entry_type="http",
+            request=RecordedRequest(
+                method="POST",
+                url="https://example.com/chat",
+                headers={},
+                body=json.dumps({"<name>": [{"value": "café & tea"}]}),
+            ),
+            response=RecordedResponse(
+                status_code=200, headers={}, body='{"usage":{"total_tokens":60}}'
+            ),
+        )
+    )
+    cassette.save()
+    trace = tmp_path / "usage.html"
+    result = runner.invoke(app, ["inspect", str(path), "--export-html", str(trace)])
+    assert result.exit_code == 0
+    page = trace.read_text(encoding="utf-8")
+    assert 'aria-label="Search steps"' in page
+    assert "<summary>&lt;name&gt; [1]</summary>" in page
+    assert "café &amp; tea" in page
+    assert page.count("<meter ") == 2
+    assert 'max="60" value="15"' in page
+    assert 'max="60" value="60"' in page
+    assert "<script src=" not in page
+
+
+def test_trace_preview_keeps_unparseable_or_truncated_payloads_as_text() -> None:
+    from rerunner.reports import _trace_preview
+
+    assert _trace_preview("", 10) == "<pre>(empty)</pre>"
+    assert _trace_preview("{<bad>}", 10) == "<pre>{&lt;bad&gt;}</pre>"
+    assert _trace_preview("[1,2,3]", 4) == "<pre>[1,2</pre>"
+    assert _trace_preview('{"a":1} extra', 7) == "<pre>{&quot;a&quot;:1}</pre>"
+    assert "json-tree" not in _trace_preview(r'["\ud800"]', 20)
+
+
 def test_responses_api_replay_and_accounting(tmp_path: Path) -> None:
     from rerunner.cassette_ops import extract_detailed_tokens_from_body
     from rerunner.reports import compare_cost_regression
