@@ -39,8 +39,8 @@ from rerunner.load_gen import MAX_CONCURRENCY, generate_load
 from rerunner.mcp_server import serve_stdio
 from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
+    collect_stats,
     compare_cost_regression,
-    usage_stats,
     export_cost_html_report,
     export_trace_html_report,
     generate_savings_markdown,
@@ -347,7 +347,9 @@ def diff(
 
 @app.command()
 def stats(
-    cassette_path: Path = typer.Argument(..., help="Path to the .jsonl cassette file"),
+    cassette_path: Path = typer.Argument(
+        ..., help="Local cassette file or directory to scan recursively"
+    ),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -362,17 +364,15 @@ def stats(
         case_sensitive=False,
     ),
 ) -> None:
-    """Token usage, estimated cost and latency percentiles recorded in one cassette."""
+    """Summarize cassette health, token usage, estimated cost, storage and latency."""
     fmt = "json" if json_output else output_format.lower()
     if fmt not in ("table", "json", "csv"):
         raise typer.BadParameter("must be one of: table, json, csv", param_hint="--format")
     try:
-        cassette = Cassette.load(cassette_path, verify_integrity=False)
-    except Exception as exc:
-        console.print(f"[bold red]Error loading cassette:[/] {exc}")
-        sys.exit(1)
-
-    data = usage_stats(cassette, cassette_path)
+        data = collect_stats(cassette_path)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error loading cassette: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
     if fmt == "json":
         typer.echo(json.dumps(data, indent=2, default=str))
@@ -426,6 +426,21 @@ def stats(
     stats_table.add_column("Metric", style="cyan")
     stats_table.add_column("Value", style="bold yellow")
 
+    stats_table.add_row("Cassettes", str(data["cassettes"]))
+    stats_table.add_row("Tool steps / MCP subset", f"{data['tool_steps']} / {data['mcp_steps']}")
+    stats_table.add_row(
+        "HTTP statuses",
+        ", ".join(f"{code}: {count}" for code, count in data["status_codes"].items()) or "-",
+    )
+    groups = data["status_groups"]
+    stats_table.add_row("2xx / 429 / 5xx", f"{groups['2xx']} / {groups['429']} / {groups['5xx']}")
+    stats_table.add_row("Timeouts / stream aborts", f"{data['timeouts']} / {data['stream_aborts']}")
+    storage = data["storage"]
+    stats_table.add_row(
+        "Bytes on disk / uncompressed",
+        f"{storage['on_disk_bytes']:,} / {storage['uncompressed_bytes']:,}",
+    )
+    stats_table.add_row("Compression ratio", f"{storage['compression_ratio']:.2f}x")
     stats_table.add_row("Total Recorded Steps", str(data["total_steps"]))
     stats_table.add_row("HTTP LLM Calls", str(data["calls"]))
     stats_table.add_row("Side-Effects Safely Stubbed", str(data["side_effect_steps"]))
@@ -447,12 +462,24 @@ def stats(
     )
     console.print(stats_table)
 
-    if data["models"]:
-        model_table = Table(title="Usage by model", show_header=True, header_style="bold cyan")
-        for column in ("Model", "Calls", "Prompt", "Completion", "Cost (USD)", "p50 ms", "p95 ms"):
+    if data["provider_models"]:
+        model_table = Table(
+            title="Usage by provider and model", show_header=True, header_style="bold cyan"
+        )
+        for column in (
+            "Provider",
+            "Model",
+            "Calls",
+            "Prompt",
+            "Completion",
+            "Cost (USD)",
+            "p50 ms",
+            "p95 ms",
+        ):
             model_table.add_column(column)
-        for row in data["models"]:
+        for row in data["provider_models"]:
             model_table.add_row(
+                row["provider"],
                 row["model"],
                 str(row["calls"]),
                 f"{row['prompt_tokens']:,}",

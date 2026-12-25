@@ -96,11 +96,56 @@ def _open_cassette_text_stream(stream: BinaryIO, comp: str, uri: str) -> Iterato
         blocks = _zstd_blocks(blocks, uri)
     with io.BufferedReader(_BlockReader(blocks)) as reader:
         if comp == "gzip":
-            with gzip.open(reader, "rt", encoding="utf-8") as text:
+            with gzip.open(reader, "rt", encoding="utf-8", newline="") as text:
                 yield text
         else:
-            with io.TextIOWrapper(reader, encoding="utf-8") as text:
+            with io.TextIOWrapper(reader, encoding="utf-8", newline="") as text:
                 yield text
+
+
+class CassetteReader:
+    """Read the header once and consume the entries in order, without retaining bodies."""
+
+    def __init__(self, stream: TextIO, uri: str, measure: bool) -> None:
+        self._stream = stream
+        self._uri = uri
+        self._measure = measure
+        header = next(stream, None)
+        if header is None:
+            raise CassetteError(f"Cassette file has no valid lines: {uri}")
+        self.uncompressed_bytes = len(header.encode("utf-8")) if measure else 0
+        try:
+            self.metadata = CassetteMetadata(**json.loads(header))
+        except Exception as exc:
+            raise CassetteError(f"Invalid cassette metadata header in {uri}: {exc}") from exc
+
+    def __iter__(self) -> Iterator[CassetteEntry]:
+        for number, line in enumerate(self._stream, start=2):
+            if self._measure:
+                self.uncompressed_bytes += len(line.encode("utf-8"))
+            if not line.strip():
+                continue
+            try:
+                entry = CassetteEntry(**json.loads(line))
+            except Exception as exc:
+                raise CassetteError(
+                    f"Malformed entry on line {number} in {self._uri}: {exc}"
+                ) from exc
+            yield entry
+
+
+@contextlib.contextmanager
+def open_cassette(path: Path | str, *, measure: bool = False) -> Iterator[CassetteReader]:
+    """Stream a cassette without checking integrity. Optionally count decoded UTF-8 bytes."""
+    uri = str(path)
+    backend = get_storage_backend(uri)
+    if not backend.exists(uri):
+        raise FileNotFoundError(f"Cassette file not found: {uri}")
+    with (
+        backend.open_read(uri) as stream,
+        _open_cassette_text_stream(stream, detect_compression(uri), uri) as text_stream,
+    ):
+        yield CassetteReader(text_stream, uri, measure)
 
 
 _DIAGNOSTIC_URL_MAX_LEN = 200
@@ -278,44 +323,9 @@ class Cassette:
         ``read_bytes()`` buffer the compressed payload in memory while still streaming
         decompression and JSONL line parsing incrementally.
         """
-        uri_str = str(path)
-        backend = get_storage_backend(uri_str)
-
-        if not backend.exists(uri_str):
-            raise FileNotFoundError(f"Cassette file not found: {uri_str}")
-
-        comp = detect_compression(uri_str)
-        with (
-            backend.open_read(uri_str) as stream,
-            _open_cassette_text_stream(stream, comp, uri_str) as text_stream,
-        ):
-            header_line = next(text_stream, None)
-            if header_line is None:
-                raise CassetteError(f"Cassette file has no valid lines: {uri_str}")
-
-            # Parse header
-            try:
-                header_dict = json.loads(header_line)
-                metadata = CassetteMetadata(**header_dict)
-            except Exception as exc:
-                raise CassetteError(
-                    f"Invalid cassette metadata header in {uri_str}: {exc}"
-                ) from exc
-
-            cassette = cls(uri_str, metadata=metadata)
-
-            for line_num, raw_line in enumerate(text_stream, start=2):
-                line_str = raw_line.strip()
-                if not line_str:
-                    continue
-                try:
-                    entry_dict = json.loads(line_str)
-                    entry = CassetteEntry(**entry_dict)
-                    cassette.entries.append(entry)
-                except Exception as exc:
-                    raise CassetteError(
-                        f"Malformed entry on line {line_num} in {uri_str}: {exc}"
-                    ) from exc
+        with open_cassette(path) as source:
+            cassette = cls(str(path), metadata=source.metadata)
+            cassette.entries.extend(source)
 
         if cassette.entries:
             cassette._last_hash = cassette.entries[-1].entry_hash
@@ -324,7 +334,7 @@ class Cassette:
         if verify_integrity:
             is_valid, error = verify_cassette_integrity(cassette.entries)
             if not is_valid:
-                raise CassetteError(f"Integrity check failed for {uri_str}: {error}")
+                raise CassetteError(f"Integrity check failed for {path}: {error}")
 
         return cassette
 
