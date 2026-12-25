@@ -331,6 +331,25 @@ client_claude = wrap_anthropic(anthropic.Anthropic(), "agent_run.jsonl", mode="r
 client_openai = wrap_openai(openai.OpenAI(), "agent_run.jsonl", mode="replay")
 ```
 
+For the optional Mistral Python SDK (`pip install mistralai`), wrap the client
+before calling its sync or async chat methods. The two clients share one
+cassette, including streaming responses and tool calls.
+
+```python
+from mistralai.client import Mistral
+from rerunner.integrations import wrap_mistral_client
+
+with Mistral(api_key="offline") as client:
+    wrap_mistral_client(client, "cassettes/mistral.jsonl", mode="replay")
+    reply = client.chat.complete(
+        model="mistral-small-latest",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+```
+
+Record once with `mode="record"` and valid credentials. Replay uses the
+existing cassette without contacting the provider.
+
 Cohere (`pip install "rerunner[cohere]"`) works the same way, for `cohere.Client`, `cohere.ClientV2` and their async variants:
 
 ```python
