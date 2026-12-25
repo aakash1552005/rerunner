@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from rerunner.cassette import Cassette
 from rerunner.cassette_ops import (
@@ -19,8 +20,50 @@ from rerunner.cassette_ops import (
     estimate_entry_cost_usd,
     extract_detailed_tokens_from_body,
     extract_model_from_bodies,
+    verify_cassette_report,
 )
 from rerunner.config import find_pyproject
+
+
+def doctor_sarif(cassette_paths: list[Path]) -> dict[str, Any]:
+    """Build file-level SARIF without copying cassette contents or exception text."""
+    messages = {
+        "rerunner/unreadable": "The cassette could not be read or audited.",
+        "rerunner/integrity": "Cassette integrity verification failed.",
+        "rerunner/sensitive-data": "The cassette contains potential unredacted secrets or PII.",
+    }
+    results = []
+
+    for path in cassette_paths:
+        failures = []
+        try:
+            report = verify_cassette_report(path, strict_security=True)
+        except Exception:
+            failures.append("rerunner/unreadable")
+        else:
+            if not report["integrity_valid"]:
+                failures.append("rerunner/integrity")
+            if not report["security_passed"]:
+                failures.append("rerunner/sensitive-data")
+
+        uri = path.as_uri() if path.is_absolute() else quote(path.as_posix())
+        for rule_id in failures:
+            results.append(
+                {
+                    "ruleId": rule_id,
+                    "level": "error",
+                    "message": {"text": messages[rule_id]},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                }
+            )
+
+    rules = [{"id": key, "shortDescription": {"text": text}} for key, text in messages.items()]
+    driver = {"name": "rerunner", "rules": rules}
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": driver}, "results": results}],
+    }
 
 
 def _percentile(values: list[float], pct: float) -> float | None:
