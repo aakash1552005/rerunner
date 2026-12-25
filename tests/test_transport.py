@@ -12,6 +12,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.mark.parametrize("transport_cls", [CassetteTransport, AsyncCassetteTransport])
+def test_keeps_falsy_transport(temp_cassette_path: Path, transport_cls: type) -> None:
+    class EmptyTransport(httpx.MockTransport):
+        def __len__(self) -> int:
+            return 0
+
+    supplied = EmptyTransport(lambda request: httpx.Response(200))
+    transport = transport_cls(temp_cassette_path, mode="record", real_transport=supplied)
+    assert transport.real_transport is supplied
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("use_async", [False, True])
 async def test_replay_miss_redacts_url(

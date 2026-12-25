@@ -213,7 +213,9 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
         self.cassette_path, self.cassette_uri = resolve_cassette_ref(cassette_path)
         self.mode = mode
         self.fork_step = fork_step
-        self.real_transport = real_transport or httpx.AsyncHTTPTransport()
+        self.real_transport = (
+            real_transport if real_transport is not None else httpx.AsyncHTTPTransport()
+        )
         self.chunk_delay_ms = chunk_delay_ms
         self.record_partial_streams = record_partial_streams
         self.matching_strategy: MatchingStrategy = matching_strategy
