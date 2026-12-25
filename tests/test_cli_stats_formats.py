@@ -205,3 +205,34 @@ def test_stats_accumulates_small_provider_costs_before_rounding(tmp_path: Path) 
     assert result.exit_code == 0, result.output
     data = json.loads(result.stdout)
     assert data["provider_models"][0]["estimated_cost_usd"] == data["estimated_cost_usd"] > 0
+
+
+def test_stats_counts_only_complete_unambiguous_chat_stream_usage(tmp_path: Path) -> None:
+    path = tmp_path / "chat.jsonl"
+    cassette = Cassette(path)
+    chunk = {"object": "chat.completion.chunk", "model": "mistral-large-latest"}
+    start = f"data: {json.dumps({**chunk, 'usage': None})}\r\n\r\n"
+    usage = {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}
+    final = f"data: {json.dumps({**chunk, 'usage': usage})}\n\n"
+    done = "data: [DONE]\n\n"
+    error = 'data: {"error": {"message": "failed"}}\n\n'
+    for step, tail in enumerate(
+        (final + done, final, final * 2 + done, final + done + final, error + final + done),
+        start=1,
+    ):
+        entry = _http(step, "mistral-large-latest", 0, 0, [])
+        assert entry.request is not None
+        entry.request.url = "https://api.mistral.ai/v1/chat/completions"
+        entry.response = RecordedResponse(status_code=200, is_streaming=True, body=start + tail)
+        cassette.append(entry)
+    cassette.save()
+
+    for target in (path, tmp_path):
+        result = runner.invoke(app, ["stats", str(target), "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["prompt_tokens"] == 120
+        assert data["completion_tokens"] == 30
+        assert data["total_tokens"] == 150
+        assert data["provider_models"][0]["provider"] == "mistral"
+        assert data["provider_models"][0]["total_tokens"] == 150

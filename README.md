@@ -715,6 +715,8 @@ Latency percentiles use individual calls across all files. CSV keeps its
 model rows and total row.
 
 - `mcp_steps` counts tools marked `mcp:` within `tool_steps`.
+- Chat Completions streams need a single final usage chunk and `[DONE]` to
+  count toward token and cost totals. Partial or ambiguous usage is ignored.
 - `status_codes` counts recorded HTTP responses. `timeouts` counts 408/504
   responses and recorded timeout exceptions. A `stream_aborts` event requires
   an explicit terminal stream fault. These counters can overlap.
