@@ -728,6 +728,32 @@ The original request matching keys are retained, as in ordinary scrub, so replay
 with the original test requests remains possible; this does not re-key requests
 for a new pseudonymized input corpus. `--dry-run` does not write output.
 
+### Cassette health and usage
+
+```bash
+rerunner stats session.jsonl
+rerunner stats tests/cassettes --json
+```
+
+Point `stats` at a local file or a directory of recordings. It scans supported
+files recursively, including gzip and Zstandard, without contacting providers
+or changing the cassettes. A missing, empty or unreadable input fails the
+command instead of printing partial totals.
+
+The JSON report keeps the single-file model totals in `models` and adds
+`provider_models` for endpoint and model breakdowns. Unrecognized endpoints
+share the `unknown` label. Costs use the existing model pricing estimates.
+Latency percentiles use individual calls across all files. CSV keeps its
+model rows and total row.
+
+- `mcp_steps` counts tools marked `mcp:` within `tool_steps`.
+- Chat Completions streams need a single final usage chunk and `[DONE]` to
+  count toward token and cost totals. Partial or ambiguous usage is ignored.
+- `status_codes` counts recorded HTTP responses. `timeouts` counts 408/504
+  responses and recorded timeout exceptions. A `stream_aborts` event requires
+  an explicit terminal stream fault. These counters can overlap.
+- `storage.compression_ratio` divides total uncompressed bytes by total bytes on disk.
+
 ### Observed OpenTelemetry data
 
 `export-otel` stays file-only. New `@record_tool`, `@side_effect` and live MCP calls store a monotonic

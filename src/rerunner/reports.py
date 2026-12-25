@@ -7,13 +7,15 @@ import json
 import math
 import os
 import tomllib
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from rerunner.cassette import Cassette
+from rerunner.cassette import Cassette, open_cassette
 from rerunner.cassette_ops import (
     CASSETTE_EXTENSIONS,
     decode_usage_response,
@@ -23,6 +25,7 @@ from rerunner.cassette_ops import (
     verify_cassette_report,
 )
 from rerunner.config import find_pyproject
+from rerunner.models import CassetteEntry
 
 
 def doctor_sarif(cassette_paths: list[Path]) -> dict[str, Any]:
@@ -75,64 +78,178 @@ def _percentile(values: list[float], pct: float) -> float | None:
     return round(ordered[min(rank, len(ordered) - 1)], 3)
 
 
-def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]:
-    """Usage, cost and latency for one cassette, in the shape `stats --format` prints.
+def _provider(url: str) -> str:
+    """Use the recorded endpoint, since multiple providers can serve the same model."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return "unknown"
+    for domain, provider in (
+        ("openai.azure.com", "azure-openai"),
+        ("openai.com", "openai"),
+        ("anthropic.com", "anthropic"),
+        ("googleapis.com", "google"),
+        ("groq.com", "groq"),
+        ("mistral.ai", "mistral"),
+        ("deepseek.com", "deepseek"),
+        ("together.xyz", "together"),
+        ("openrouter.ai", "openrouter"),
+        ("cohere.ai", "cohere"),
+        ("cohere.com", "cohere"),
+        ("x.ai", "xai"),
+    ):
+        if host == domain or host.endswith("." + domain):
+            return provider
+    if host.endswith(".amazonaws.com") and "bedrock" in host:
+        return "bedrock"
+    return "unknown"
 
-    Tokens and cost are read from each response body and grouped by model, so two
-    providers in one cassette stay separate. Latency is the sum of a call's
-    recorded chunk delays; a call with no delays adds no latency sample. The
-    legacy `--json` keys are all still here: this only adds fields.
-    """
+
+def collect_stats(path: Path) -> dict[str, Any]:
+    """Report local files in one pass. Fail before printing totals if a recording is unreadable."""
+    directory = path.is_dir()
+    if directory:
+
+        def fail(exc: OSError) -> None:
+            raise exc
+
+        files = sorted(
+            file
+            for root, _, names in os.walk(path, onerror=fail)
+            for name in names
+            if name.lower().endswith(CASSETTE_EXTENSIONS)
+            and not (file := Path(root) / name).is_symlink()
+            and file.is_file()
+        )
+        if not files:
+            raise ValueError(f"No cassettes found in {path}")
+    elif path.is_file():
+        files = [path]
+    else:
+        raise FileNotFoundError(f"Cassette file not found: {path}")
+
+    disk = uncompressed = 0
+    metadata = None
+
+    def entries() -> Iterator[CassetteEntry]:
+        nonlocal disk, uncompressed, metadata
+        for file in files:
+            try:
+                disk += file.stat().st_size
+                with open_cassette(file, measure=True) as source:
+                    if directory and not source.metadata.model_fields_set:
+                        raise ValueError("Missing cassette header")
+                    if not directory:
+                        metadata = source.metadata.model_dump()
+                    yield from source
+                    uncompressed += source.uncompressed_bytes
+            except Exception as exc:
+                # Validation errors can contain recorded request and response data.
+                raise ValueError(f"Cannot read cassette {file}") from exc
+
+    data = _summarize(entries(), path)
+    data["metadata"] = metadata
+    data["cassettes"] = len(files)
+    data["storage"] = {
+        "on_disk_bytes": disk,
+        "uncompressed_bytes": uncompressed,
+        "compression_ratio": round(uncompressed / disk, 6) if disk else None,
+    }
+    return data
+
+
+def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]:
+    """Summarize an already loaded cassette, including unsaved entries."""
+    data = _summarize(cassette.entries, cassette_path)
+    data["metadata"] = cassette.metadata.model_dump() if cassette.metadata else None
+    return data
+
+
+def _summarize(entries: Iterable[CassetteEntry], cassette_path: Path | str) -> dict[str, Any]:
+    """Compute percentiles from all call samples, never from per-file percentiles."""
+    provider_models: dict[tuple[str, str], dict[str, Any]] = {}
+    codes: Counter[int] = Counter()
+    steps = tool_steps = mcp_steps = timeouts = stream_aborts = 0
     models: dict[str, dict[str, Any]] = {}
-    latencies: dict[str, list[float]] = {}
+    latencies: dict[tuple[str | None, str], list[float]] = {}
     all_latencies: list[float] = []
     total_chars = http_steps = side_effect_steps = 0
     prompt_tokens = completion_tokens = total_tokens = 0
     cost = 0.0
-    for entry in cassette.entries:
+    for entry in entries:
+        steps += 1
+        error = (entry.side_effect_exception or "").lower()
+        timed_out = "timeout" in error or "timed out" in error
+        if entry.entry_type == "tool":
+            tool_steps += 1
+            mcp_steps += int((entry.side_effect_name or "").startswith("mcp:"))
+        if entry.entry_type == "http" and entry.response:
+            code = entry.response.status_code
+            codes[code] += 1
+            timed_out = timed_out or code in (408, 504)
+            stream_aborts += int(entry.response.terminal_stream_fault is not None)
+        timeouts += int(timed_out)
         if entry.entry_type == "http" and entry.request and entry.response:
             http_steps += 1
             total_chars += len(entry.request.body) + len(entry.response.body)
             usage = extract_detailed_tokens_from_body(entry.response.body)
             model = extract_model_from_bodies(entry.request.body, entry.response.body) or "unknown"
-            row = models.setdefault(
-                model,
-                {
-                    "model": model,
-                    "calls": 0,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "estimated_cost_usd": 0.0,
-                },
-            )
-            row["calls"] += 1
-            row["prompt_tokens"] += usage["prompt"]
-            row["completion_tokens"] += usage["completion"]
-            row["total_tokens"] += usage["total"]
-            prompt_tokens += usage["prompt"]
-            completion_tokens += usage["completion"]
-            total_tokens += usage["total"]
+            provider = _provider(entry.request.url)
             entry_cost = estimate_entry_cost_usd(
                 usage["prompt"], usage["completion"], usage["total"], model=model
             )
-            row["estimated_cost_usd"] = round(row["estimated_cost_usd"] + entry_cost, 6)
+            # Retain the original model-only rows for JSON and CSV consumers.
+            empty = {
+                "model": model,
+                "calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+            for group in (
+                models.setdefault(model, empty),
+                provider_models.setdefault((provider, model), {**empty, "provider": provider}),
+            ):
+                group["calls"] += 1
+                group["prompt_tokens"] += usage["prompt"]
+                group["completion_tokens"] += usage["completion"]
+                group["total_tokens"] += usage["total"]
+                group["estimated_cost_usd"] += entry_cost
+            # Keep legacy per-call rounding for existing model-only rows.
+            models[model]["estimated_cost_usd"] = round(models[model]["estimated_cost_usd"], 6)
+            prompt_tokens += usage["prompt"]
+            completion_tokens += usage["completion"]
+            total_tokens += usage["total"]
             cost += entry_cost
             if entry.response.chunk_delays_ms:
                 latency = float(sum(entry.response.chunk_delays_ms))
                 if latency > 0:
-                    latencies.setdefault(model, []).append(latency)
+                    latencies.setdefault((None, model), []).append(latency)
+                    latencies.setdefault((provider, model), []).append(latency)
                     all_latencies.append(latency)
         elif entry.entry_type == "side_effect":
             side_effect_steps += 1
-    for row in models.values():
-        samples = latencies.get(row["model"], [])
+    for row in [*models.values(), *provider_models.values()]:
+        row["estimated_cost_usd"] = round(row["estimated_cost_usd"], 6)
+        samples = latencies.get((row.get("provider"), row["model"]), [])
         row["p50_ms"] = _percentile(samples, 50)
         row["p95_ms"] = _percentile(samples, 95)
     estimated_tokens = max(1, total_chars // 4)
     return {
         "cassette": str(cassette_path),
-        "total_steps": len(cassette.entries),
+        "total_steps": steps,
+        "tool_steps": tool_steps,
+        "mcp_steps": mcp_steps,
+        "status_codes": {str(k): count for k, count in sorted(codes.items())},
+        "status_groups": {
+            "2xx": sum(count for code, count in codes.items() if 200 <= code < 300),
+            "429": codes[429],
+            "5xx": sum(count for code, count in codes.items() if 500 <= code < 600),
+        },
+        "timeouts": timeouts,
+        "stream_aborts": stream_aborts,
+        "provider_models": [provider_models[key] for key in sorted(provider_models)],
         "http_steps": http_steps,
         "side_effect_steps": side_effect_steps,
         "calls": http_steps,
@@ -149,7 +266,6 @@ def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]
         "estimated_tokens_saved": estimated_tokens,
         "estimated_cost_saved_usd": round((estimated_tokens / 1_000_000) * 10.0, 4),
         "estimated_time_saved_seconds": round(http_steps * 1.8, 2),
-        "metadata": cassette.metadata.model_dump() if cassette.metadata else None,
     }
 
 
