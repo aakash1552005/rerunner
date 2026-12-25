@@ -196,7 +196,12 @@ def _summarize(entries: Iterable[CassetteEntry], cassette_path: Path | str) -> d
             model = extract_model_from_bodies(entry.request.body, entry.response.body) or "unknown"
             provider = _provider(entry.request.url)
             entry_cost = estimate_entry_cost_usd(
-                usage["prompt"], usage["completion"], usage["total"], model=model
+                usage["prompt"],
+                usage["completion"],
+                usage["total"],
+                model=model,
+                cache_creation_input_tokens=usage["cache_creation_input_tokens"],
+                cache_read_input_tokens=usage["cache_read_input_tokens"],
             )
             # Retain the original model-only rows for JSON and CSV consumers.
             empty = {

@@ -236,3 +236,32 @@ def test_stats_counts_only_complete_unambiguous_chat_stream_usage(tmp_path: Path
         assert data["total_tokens"] == 150
         assert data["provider_models"][0]["provider"] == "mistral"
         assert data["provider_models"][0]["total_tokens"] == 150
+
+
+def test_stats_prices_prompt_cache_writes_and_hits(tmp_path: Path) -> None:
+    path = tmp_path / "cached.jsonl"
+    cassette = Cassette(path)
+    model = "claude-3-5-sonnet"
+    for step, usage in enumerate(
+        (
+            {"input_tokens": 100, "output_tokens": 20, "cache_creation_input_tokens": 1000},
+            {"cache_read_input_tokens": 2000},
+        ),
+        start=1,
+    ):
+        entry = _http(step, model, 0, 0, [])
+        assert entry.request is not None and entry.response is not None
+        entry.request.url = "https://api.anthropic.com/v1/messages"
+        entry.response.body = json.dumps({"model": model, "usage": usage})
+        cassette.append(entry)
+    cassette.save()
+
+    result = runner.invoke(app, ["stats", str(path), "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    # Per million tokens: $3 input, $15 output, $3.75 cache write, $0.30 cache read.
+    expected = (100 * 3 + 20 * 15 + 1000 * 3.75 + 2000 * 0.30) / 1_000_000
+    assert data["total_tokens"] == 3120
+    assert data["estimated_cost_usd"] == expected
+    assert data["provider_models"][0]["estimated_cost_usd"] == expected
+    assert data["models"][0]["estimated_cost_usd"] == expected
