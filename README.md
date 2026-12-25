@@ -340,6 +340,19 @@ from rerunner.integrations import wrap_cohere
 client_cohere = wrap_cohere(cohere.ClientV2(), "agent_run.jsonl", mode="replay")
 ```
 
+For Ollama, record once with a local model. Run the same calls with `mode="replay"`
+in CI without starting Ollama or pulling model weights. Both `ollama.Client` and
+`ollama.AsyncClient` support buffered and streaming responses.
+
+```python
+import ollama
+from rerunner.integrations import wrap_ollama
+
+client = wrap_ollama(ollama.Client(), "ollama.jsonl", mode="record")
+for part in client.generate(model="llama3.2", prompt="Hello", stream=True):
+    print(part.response, end="")
+```
+
 ### 1-Line Framework Adapters
 
 #### 🤖 Model Context Protocol (MCP) Replay
