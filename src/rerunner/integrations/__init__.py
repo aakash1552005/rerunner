@@ -31,6 +31,7 @@ from rerunner.integrations.llamaindex import (
     wrap_llamaindex_retriever,
 )
 from rerunner.integrations.mcp import RerunnerMCPClient, record_mcp_tool
+from rerunner.integrations.mistral import wrap_mistral_client
 from rerunner.integrations.ollama import wrap_ollama
 from rerunner.integrations.openai import wrap_openai
 from rerunner.integrations.semantic_kernel import wrap_semantic_kernel
@@ -66,6 +67,7 @@ __all__ = [
     "wrap_llamaindex_agent",
     "wrap_llamaindex_query_engine",
     "wrap_llamaindex_retriever",
+    "wrap_mistral_client",
     "wrap_ollama",
     "wrap_openai",
     "wrap_semantic_kernel",
