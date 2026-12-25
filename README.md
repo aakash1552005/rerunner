@@ -340,6 +340,19 @@ from rerunner.integrations import wrap_cohere
 client_cohere = wrap_cohere(cohere.ClientV2(), "agent_run.jsonl", mode="replay")
 ```
 
+For Ollama, record once with a local model. Run the same calls with `mode="replay"`
+in CI without starting Ollama or pulling model weights. Both `ollama.Client` and
+`ollama.AsyncClient` support buffered and streaming responses.
+
+```python
+import ollama
+from rerunner.integrations import wrap_ollama
+
+client = wrap_ollama(ollama.Client(), "ollama.jsonl", mode="record")
+for part in client.generate(model="llama3.2", prompt="Hello", stream=True):
+    print(part.response, end="")
+```
+
 ### 1-Line Framework Adapters
 
 #### 🤖 Model Context Protocol (MCP) Replay
@@ -908,6 +921,11 @@ We are building a welcoming, world-class community for agent reliability and det
 Use `rerunner doctor session.jsonl session.jsonl.gz --summary-only` (or `-s`) for aggregate CI output instead of per-cassette detail.
 
 The summary reports **Total Cassettes**, **Passed**, **Failed**, and **Compromised**. Failed includes invalid integrity, detected sensitive data, and missing/unreadable files. Compromised is a subset of Failed: an inspected cassette with invalid integrity or detected secrets/PII; missing/unreadable files are not presumed compromised. Any failure returns exit code 1. With no cassette paths, the original environment diagnostic is displayed, even with `-s`.
+
+For GitHub code scanning, run `rerunner doctor tests/cassettes/*.jsonl* --format sarif > doctor.sarif` from the repository root.
+The command writes one SARIF 2.1.0 report to stdout and exits with status 1 if any cassette fails the audit. Run the upload step even on failure.
+Findings identify files by path and report unreadable files, integrity failures and potential sensitive data without including payloads or exception text.
+This format requires cassette paths and cannot be combined with `--watch` or `--summary-only`.
 
 ## 📜 License
 

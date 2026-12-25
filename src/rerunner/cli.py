@@ -41,6 +41,7 @@ from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
     collect_stats,
     compare_cost_regression,
+    doctor_sarif,
     export_cost_html_report,
     export_trace_html_report,
     generate_savings_markdown,
@@ -777,8 +778,25 @@ def doctor(
         "--interval",
         help="Polling interval in seconds when --watch is enabled.",
     ),
+    output_format: str = typer.Option(
+        "table", "--format", "-f", help="Audit output format: table or sarif."
+    ),
 ) -> None:
     """Diagnose the environment, or audit supplied cassettes for integrity and secrets."""
+    fmt = output_format.lower()
+    if fmt not in ("table", "sarif"):
+        raise typer.BadParameter("must be one of: table, sarif", param_hint="--format")
+    if fmt == "sarif":
+        if not cassette_paths or watch or summary_only:
+            raise typer.BadParameter(
+                "sarif requires cassette paths and cannot be used with --watch or --summary-only",
+                param_hint="--format",
+            )
+        log = doctor_sarif(cassette_paths)
+        typer.echo(json.dumps(log))
+        if log["runs"][0]["results"]:
+            raise typer.Exit(code=1)
+        return
     if watch:
         if not cassette_paths:
             console.print("[bold red]--watch requires at least one cassette path.[/]")

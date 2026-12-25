@@ -63,6 +63,69 @@ def test_cli_doctor_audits_clean_cassette_formats(tmp_path: Path, extension: str
     assert "Cassette audit passed for 1 file(s)" in result.output
 
 
+def test_doctor_sarif_clean(tmp_path: Path) -> None:
+    path = tmp_path / "clean.jsonl.gz"
+    Cassette(path).save()
+
+    result = runner.invoke(app, ["doctor", str(path), "--format", "sarif"])
+
+    assert result.exit_code == 0, result.output
+    log = json.loads(result.output)
+    assert log["version"] == "2.1.0"
+    assert log["runs"][0]["tool"]["driver"]["name"] == "rerunner"
+    assert log["runs"][0]["results"] == []
+
+
+def test_doctor_sarif_reports_failures_without_payloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = Path("session #1.jsonl")
+    secret = "sk-proj-" + "a" * 36
+    cassette = Cassette(path)
+    cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            request=RecordedRequest(method="GET", url="https://example.org/health"),
+            response=RecordedResponse(status_code=200, body=f"before {secret} alice@example.org"),
+        )
+    )
+    cassette.save()
+    path.write_text(path.read_text().replace("before", "after"))
+    malformed = tmp_path / "invalid.jsonl"
+    malformed.write_text(json.dumps({"created_at": secret}))
+
+    result = runner.invoke(app, ["doctor", "--format", "sarif", str(malformed), str(path)])
+
+    assert result.exit_code == 1, result.output
+    assert secret not in result.output
+    assert "alice@example.org" not in result.output
+    run = json.loads(result.output)["runs"][0]
+    rules = {rule["id"] for rule in run["tool"]["driver"]["rules"]}
+    findings = run["results"]
+    assert len(findings) == 3
+    for finding in findings:
+        assert finding["level"] == "error"
+        assert finding["message"]["text"]
+        assert finding["ruleId"] in rules
+    assert {
+        finding["ruleId"]: finding["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        for finding in findings
+    } == {
+        "rerunner/unreadable": malformed.as_uri(),
+        "rerunner/integrity": "session%20%231.jsonl",
+        "rerunner/sensitive-data": "session%20%231.jsonl",
+    }
+
+
+@pytest.mark.parametrize("args", [[], ["a.jsonl", "--watch"], ["a.jsonl", "--summary-only"]])
+def test_doctor_sarif_requires_one_shot_audit(args: list[str]) -> None:
+    result = runner.invoke(app, ["doctor", "--format", "sarif", *args])
+    assert result.exit_code == 2
+    assert "sarif" in result.output
+
+
 def test_cli_doctor_rejects_secret_leaks_in_url_chunks_and_tools(tmp_path: Path) -> None:
     path = tmp_path / "leaky.jsonl"
     cassette = Cassette(path)
