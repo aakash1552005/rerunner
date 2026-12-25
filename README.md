@@ -883,6 +883,11 @@ Use `rerunner doctor session.jsonl session.jsonl.gz --summary-only` (or `-s`) fo
 
 The summary reports **Total Cassettes**, **Passed**, **Failed**, and **Compromised**. Failed includes invalid integrity, detected sensitive data, and missing/unreadable files. Compromised is a subset of Failed: an inspected cassette with invalid integrity or detected secrets/PII; missing/unreadable files are not presumed compromised. Any failure returns exit code 1. With no cassette paths, the original environment diagnostic is displayed, even with `-s`.
 
+For GitHub code scanning, run `rerunner doctor tests/cassettes/*.jsonl* --format sarif > doctor.sarif` from the repository root.
+The command writes one SARIF 2.1.0 report to stdout and exits with status 1 if any cassette fails the audit. Run the upload step even on failure.
+Findings identify files by path and report unreadable files, integrity failures and potential sensitive data without including payloads or exception text.
+This format requires cassette paths and cannot be combined with `--watch` or `--summary-only`.
+
 ## 📜 License
 
 Rerunner is licensed under the [Apache 2.0 License](LICENSE).
