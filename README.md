@@ -654,6 +654,12 @@ rerunner doctor
 # Audit recorded cassettes for broken hash chains and unredacted secrets
 rerunner doctor session.jsonl session.jsonl.zst session.jsonl.gz
 
+# Preview recordings last modified more than 30 days ago
+rerunner prune tests/cassettes --older-than 30d --dry-run
+
+# Keep references found in Python tests and preview the candidates as JSON
+rerunner prune tests/cassettes --older-than 30d --tests-dir tests --format json
+
 # Scrub secrets and re-sign cryptographic SHA-256 hash chains across existing cassettes
 rerunner scrub session.jsonl
 
@@ -707,6 +713,15 @@ rerunner merge shard1.jsonl shard2.jsonl -o combined.jsonl
 rerunner keygen -o .keys
 rerunner sign session.jsonl --private-key .keys/rerunner_ed25519.key
 ```
+
+`prune` searches local cassette directories recursively. It previews files older than 30 days by default.
+Use `d`, `h`, or `m` for days, hours, or minutes. After reviewing the preview, rerun with the same
+filters and `--yes` in place of `--dry-run` to delete the candidates. The cassette scan skips symlinks.
+
+`--tests-dir` keeps files whose names appear in Python source and recordings in pytest's default
+per-module directories for test modules that still exist. The scan never imports the tests. It can miss
+dynamically constructed filenames, so check the list before deleting. An empty or unreadable test
+tree stops the command.
 
 In a color-capable terminal, `rerunner diff` highlights added steps in green and
 removed steps in red. Redirected output stays plain; set `NO_COLOR=1` to disable

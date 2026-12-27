@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from rerunner.cassette import Cassette
+from rerunner.cassette import Cassette, CassetteError, open_cassette
 from rerunner.integrity import compute_entry_hash, verify_cassette_integrity
 from rerunner.models import CassetteEntry
 from rerunner.sanitizer import (
@@ -717,6 +720,97 @@ def fork_cassette_at_step(
 def _is_cassette_filename(name: str) -> bool:
     lower = name.lower()
     return any(lower.endswith(ext) for ext in CASSETTE_EXTENSIONS)
+
+
+def _test_references(tests_dir: Path) -> tuple[str, set[str]]:
+    """Read Python sources without importing them. Never treat a failed scan as empty."""
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    sources = []
+    modules = set()
+    for directory, folders, files in os.walk(tests_dir, onerror=fail):
+        parent = Path(directory)
+        if any((parent / name).is_symlink() for name in folders):
+            raise ValueError(f"Cannot scan linked directories under {parent}")
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            path = parent / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Cannot scan test file: {path}")
+            sources.append(path.read_text(encoding="utf-8").casefold())
+            # Match the pytest plugin's slug for module filenames.
+            modules.add(re.sub(r"[^a-zA-Z0-9_.-]+", "_", path.stem).strip("_").casefold())
+    if not sources:
+        raise ValueError(f"No Python files found in {tests_dir}")
+    return "\n".join(sources), modules
+
+
+def _is_recording(path: Path) -> bool:
+    # The metadata model supplies defaults even for an unrelated JSON object.
+    # Require an actual recorder header and read each entry before considering deletion.
+    try:
+        with open_cassette(path) as source:
+            header = {"format_version", "created_at", "hash_algorithm"}
+            if not header.issubset(source.metadata.model_fields_set):
+                return False
+            for _ in source:
+                pass
+    except (CassetteError, ValueError, OSError, EOFError, zlib.error):
+        return False
+    return True
+
+
+def prune_cassettes(
+    directory: Path, *, older_than: str, tests_dir: Path | None, dry_run: bool = True
+) -> dict[str, Any]:
+    """Preview or remove old local recordings, optionally keeping those referenced by tests."""
+    match = re.fullmatch(r"([1-9][0-9]{0,8})([dhm])", older_than)
+    if not match:
+        raise ValueError("Use a positive age such as 30d, 24h or 15m")
+    cutoff = time.time() - int(match[1]) * {"d": 86400, "h": 3600, "m": 60}[match[2]]
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Choose a local cassette directory that is not a symlink")
+    root = directory.resolve(strict=True)
+    references, modules = _test_references(tests_dir) if tests_dir else ("", set())
+    candidates: dict[Path, os.stat_result] = {}
+    for path in sorted(root.rglob("*")):
+        if not _is_cassette_filename(path.name) or path.is_symlink() or not path.is_file():
+            continue
+        before = path.stat()
+        if before.st_mtime >= cutoff or path.name.casefold() in references:
+            continue
+        # Pytest derives a directory from the module's path. Keep the entire
+        # module when it still exists, including parametrized and class tests.
+        if path.parent != root and any(
+            path.parent.name.casefold() == module
+            or path.parent.name.casefold().endswith(f"_{module}")
+            for module in modules
+        ):
+            continue
+        if _is_recording(path):
+            candidates[path] = before
+
+    deleted = []
+    if not dry_run:
+        for path, before in candidates.items():
+            current = path.lstat()
+            if (
+                path.resolve(strict=True) != path
+                or not os.path.samestat(before, current)
+                or before.st_mtime_ns != current.st_mtime_ns
+                or before.st_size != current.st_size
+            ):
+                raise ValueError(f"Cassette changed during the scan: {path}")
+            path.unlink()
+            deleted.append(path.relative_to(root).as_posix())
+    return {
+        "dry_run": dry_run,
+        "candidates": [p.relative_to(root).as_posix() for p in candidates],
+        "deleted": deleted,
+    }
 
 
 def estimate_savings_summary(target_path: Path | str = "tests/cassettes") -> dict[str, Any]:

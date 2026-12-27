@@ -23,6 +23,7 @@ from rerunner.cassette_ops import (
     extract_tokens_from_body,
     filter_cassette,
     merge_cassettes,
+    prune_cassettes,
     scrub_cassette_file,
     split_cassette,
     verify_cassette_report,
@@ -82,6 +83,52 @@ def main(
     ),
 ) -> None:
     """Deterministic flight recorder, replay engine, and CI test runner for AI agents."""
+
+
+@app.command()
+def prune(
+    cassette_dir: Path = typer.Argument(..., exists=True, file_okay=False),
+    older_than: str = typer.Option(
+        "30d", "--older-than", help="Minimum age by mtime (30d, 24h, 15m)."
+    ),
+    tests_dir: Path | None = typer.Option(
+        None,
+        "--tests-dir",
+        exists=True,
+        file_okay=False,
+        help="Keep cassettes referenced by Python tests.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only show candidates (the default)."),
+    yes: bool = typer.Option(
+        False, "--yes", help="Delete the listed candidates without prompting."
+    ),
+    output_format: str = typer.Option("text", "--format", help="Output format: text or json."),
+) -> None:
+    """Preview stale cassettes. Pass --yes to delete them."""
+    if yes and dry_run:
+        raise typer.BadParameter("Choose either --dry-run or --yes.")
+    if output_format not in {"json", "text"}:
+        raise typer.BadParameter("Choose text or json.", param_hint="--format")
+    try:
+        report = prune_cassettes(
+            cassette_dir, older_than=older_than, tests_dir=tests_dir, dry_run=not yes
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except OSError as exc:
+        typer.echo(f"Prune failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if output_format == "json":
+        typer.echo(json.dumps(report))
+        return
+
+    label = "Deleted" if yes else "Would delete"
+    for name in report["candidates"]:
+        typer.echo(f"{label} {name}")
+    if not report["candidates"]:
+        typer.echo("No matching cassettes.")
+    elif not yes:
+        typer.echo("Dry run. Pass --yes to delete these cassettes.")
 
 
 @app.command()
