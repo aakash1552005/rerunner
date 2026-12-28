@@ -50,7 +50,8 @@ def run_demo() -> None:
         )
 
         # 1. RECORD MODE:
-        raw_client = OpenAI(api_key="sk-test-demo-key")
+        # This mock-only example should not initialize a system proxy.
+        raw_client = OpenAI(api_key="sk-test-demo-key", http_client=httpx.Client(trust_env=False))
         recorded_client = wrap_openai(raw_client, cassette_path=cassette_path, mode="record")
         # Route outbound live calls to our simulated upstream server
         recorded_client._client._transport.real_transport = MockOpenAIServer()
@@ -70,7 +71,7 @@ def run_demo() -> None:
         console.print("[dim]Replaying with mode='replay' with air-gapped zero network access[/dim]")
 
         # 2. REPLAY MODE:
-        replay_raw = OpenAI(api_key="sk-test-demo-key")
+        replay_raw = OpenAI(api_key="sk-test-demo-key", http_client=httpx.Client(trust_env=False))
         replay_client = wrap_openai(replay_raw, cassette_path=cassette_path, mode="replay")
 
         replayed_response = replay_client.chat.completions.create(
