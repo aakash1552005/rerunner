@@ -644,6 +644,19 @@ transport = CassetteTransport(
 
 ## 💻 CLI Commands
 
+`rerunner completion <shell>` prints a tab-completion script to standard output.
+To enable completion for the current session, run the command for your shell.
+
+| Shell | Command |
+| --- | --- |
+| Bash | `source <(rerunner completion bash)` |
+| Zsh | `source <(rerunner completion zsh)` |
+| Fish | `rerunner completion fish \| source` |
+| PowerShell | `rerunner completion powershell \| Out-String \| Invoke-Expression` |
+
+For persistent completion, add the same command to your shell’s startup file
+after `rerunner` is on `PATH`. In Zsh, load `compinit` first.
+
 ```bash
 # Calculate CI cost reductions, token savings, and generate GitHub step summaries
 rerunner cost tests/cassettes --ci-summary
