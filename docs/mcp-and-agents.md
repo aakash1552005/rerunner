@@ -9,6 +9,7 @@ rerunner setup --clients claude-project,cursor,codex
 ```
 
 Before modifying any existing config file (`.mcp.json`, `~/.claude.json`, `.cursor/mcp.json`, `.codex/config.toml`), `rerunner setup` creates a `.bak` backup and merges the `rerunner` MCP entry idempotently.
+For Codex, setup validates the proposed TOML before writing; if an existing entry cannot be updated without changing unrelated settings, it asks you to edit that entry manually and leaves the original file intact.
 
 ## Available MCP Tools (`rerunner mcp`)
 
