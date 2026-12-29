@@ -716,6 +716,9 @@ rerunner setup --clients claude,cursor,codex
 # Merge sharded cassettes into one re-numbered, SHA-256-chained cassette
 rerunner merge shard1.jsonl shard2.jsonl -o combined.jsonl
 
+# Filter HTTP entries by model identifier or endpoint URL, not prompt text
+rerunner filter session.jsonl gpt4o.jsonl --model gpt-4o
+
 # Generate Ed25519 keys and sign/verify a cassette Merkle root
 rerunner keygen -o .keys
 rerunner sign session.jsonl --private-key .keys/rerunner_ed25519.key
