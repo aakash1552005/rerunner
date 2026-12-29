@@ -79,3 +79,37 @@ jobs:
           if not cases or skipped:
               raise SystemExit(f"LlamaIndex test coverage incomplete. Skipped tests: {skipped}")
           PY
+
+  openai-agents:
+    name: OpenAI Agents SDK integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            pyproject.toml
+            tests/requirements-openai-agents.txt
+
+      - name: Install OpenAI Agents SDK test dependencies
+        run: python -m pip install -e . -r tests/requirements-openai-agents.txt
+
+      - name: Run OpenAI Agents SDK tests and fail on skips
+        run: |
+          python -m pytest -v tests/test_openai_agents.py --junitxml=openai-agents-results.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse("openai-agents-results.xml").findall(".//testcase")
+          skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
+          if not cases or skipped:
+              raise SystemExit(f"OpenAI Agents SDK coverage incomplete. Skipped tests: {skipped}")
+          PY
