@@ -34,6 +34,7 @@ from rerunner.integrations.mcp import RerunnerMCPClient, record_mcp_tool
 from rerunner.integrations.mistral import wrap_mistral_client
 from rerunner.integrations.ollama import wrap_ollama
 from rerunner.integrations.openai import wrap_openai
+from rerunner.integrations.openai_agents import openai_agents_session
 from rerunner.integrations.semantic_kernel import wrap_semantic_kernel
 from rerunner.integrations.together import wrap_together_client
 
@@ -48,6 +49,7 @@ __all__ = [
     "get_registered_adapters",
     "mock_anthropic_batch_response",
     "mock_bedrock_converse_response",
+    "openai_agents_session",
     "record_mcp_tool",
     "register_adapter",
     "wrap",
