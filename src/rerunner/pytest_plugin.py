@@ -199,16 +199,34 @@ def merge_worker_shards(
     root_dir: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """Merge worker shards generated during pytest-xdist runs into unified cassettes."""
+    from rerunner.cassette import CassetteError, open_cassette
     from rerunner.cassette_ops import merge_cassettes
+    from rerunner.storage import is_supported_cassette_extension
 
     targets_to_shards: dict[Path, set[Path]] = {}
 
-    def _register_shard(shard_file: Path) -> None:
-        if not shard_file.is_file() or shard_file.stat().st_size == 0:
+    def _register_shard(shard_file: Path, *, discovered: bool = False) -> None:
+        if (
+            not is_supported_cassette_extension(str(shard_file))
+            or shard_file.is_symlink()
+            or not shard_file.is_file()
+            or shard_file.stat().st_size == 0
+        ):
             return
         match = re.search(r"[._](?:gw\d+|worker[-_]?\d+)$", shard_file.stem)
         if not match:
             return
+        # Root-directory discovery also sees archives or JSON from other tools.
+        # Generated cassette shards have an explicit cassette metadata header.
+        if discovered and shard_file.suffix.lower() != ".jsonl":
+            try:
+                with open_cassette(shard_file) as reader:
+                    if not {"format_version", "hash_algorithm", "sanitized"}.issubset(
+                        reader.metadata.model_fields_set
+                    ):
+                        return
+            except (CassetteError, OSError, ValueError):
+                return
         base_stem = re.sub(r"[._](?:gw\d+|worker[-_]?\d+)$", "", shard_file.stem)
         target = shard_file.with_name(f"{base_stem}{shard_file.suffix}").resolve()
         targets_to_shards.setdefault(target, set()).add(shard_file.resolve())
@@ -221,9 +239,9 @@ def merge_worker_shards(
                 base_path = Path(base_path_str).resolve()
                 parent_dir = base_path.parent
                 if parent_dir.is_dir():
-                    for candidate in parent_dir.glob(f"{base_path.stem}.gw*.jsonl"):
+                    for candidate in parent_dir.glob(f"{base_path.stem}.gw*{base_path.suffix}"):
                         _register_shard(candidate)
-                    for candidate in parent_dir.glob(f"{base_path.stem}_gw*.jsonl"):
+                    for candidate in parent_dir.glob(f"{base_path.stem}_gw*{base_path.suffix}"):
                         _register_shard(candidate)
 
     # 2. Search root_dir or common cassette directories
@@ -241,8 +259,8 @@ def merge_worker_shards(
 
     for sdir in search_dirs:
         if sdir.is_dir():
-            for shard_candidate in sdir.rglob("*.gw*.jsonl"):
-                _register_shard(shard_candidate)
+            for shard_candidate in sdir.rglob("*.gw*.*"):
+                _register_shard(shard_candidate, discovered=True)
 
     results: list[dict[str, Any]] = []
     for target_path, shard_set in sorted(targets_to_shards.items(), key=lambda x: str(x[0])):
