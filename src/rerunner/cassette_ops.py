@@ -923,7 +923,7 @@ def filter_cassette(
     status_code: int | None = None,
     entry_type: str | None = None,
 ) -> dict[str, Any]:
-    """Filter cassette entries by model, HTTP status code, or entry type and re-sign."""
+    """Filter entries by HTTP model identifier, status code, or entry type and re-sign."""
     loaded = Cassette.load(input_path, verify_integrity=False)
     matched: list[CassetteEntry] = []
     for entry in loaded.entries:
@@ -933,11 +933,19 @@ def filter_cassette(
             not entry.response or entry.response.status_code != status_code
         ):
             continue
-        if model is not None:
-            info = extract_entry_info(entry)
-            target = str(info.get("target", ""))
-            req_body = entry.request.body if entry.request else ""
-            if model.lower() not in target.lower() and model.lower() not in req_body.lower():
+        if model:
+            if entry.entry_type != "http" or entry.request is None:
+                continue
+            # Match model identifiers, not arbitrary prompt text. Some providers
+            # (e.g. Gemini) encode the requested model in the endpoint URL.
+            candidates = (
+                entry.request.url,
+                extract_model_from_bodies(entry.request.body, ""),
+                extract_model_from_bodies("", entry.response.body if entry.response else ""),
+            )
+            if not any(
+                candidate and model.lower() in candidate.lower() for candidate in candidates
+            ):
                 continue
         matched.append(entry)
 

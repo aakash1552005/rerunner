@@ -1765,7 +1765,10 @@ def filter_cmd(
     input_path: Path = typer.Argument(..., help="Input cassette path."),
     output_path: Path = typer.Argument(..., help="Output filtered cassette path."),
     model: str | None = typer.Option(
-        None, "--model", "-m", help="Filter entries matching model substring."
+        None,
+        "--model",
+        "-m",
+        help="Filter HTTP entries by model identifier or endpoint URL substring.",
     ),
     status_code: int | None = typer.Option(
         None, "--status-code", "-s", help="Filter HTTP entries by status code."
