@@ -4,6 +4,7 @@ Extracts recorded agent conversations and transforms them into standard
 LLM fine-tuning and evaluation formats:
 - OpenAI ChatCompletion JSONL (`messages`: `[{role, content}, ...]`)
 - ShareGPT JSONL (`conversations`: `[{from, value}, ...]`)
+- Hugging Face Dataset (optional ``datasets`` package)
 - HuggingFace Alpaca JSONL (`instruction`, `input`, `output`)
 - Promptfoo external test-suite YAML (`vars`, `assert`, `metadata`)
 - DeepEval `LLMTestCase` JSON fixtures (`input`, `expected_output`, `expected_tools`, `additional_metadata`)
@@ -11,13 +12,18 @@ LLM fine-tuning and evaluation formats:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from rerunner.cassette import Cassette
+from rerunner.cassette_ops import extract_detailed_tokens_from_body
 from rerunner.models import CassetteEntry
+
+if TYPE_CHECKING:
+    from datasets import Dataset
 
 EvalFormatType = Literal["openai", "sharegpt", "huggingface", "promptfoo", "deepeval"]
 
@@ -624,6 +630,82 @@ def _build_deepeval_case(interaction: _ExtractedInteraction) -> dict[str, Any]:
         case["expected_tools"] = [tc.to_deepeval_tool() for tc in interaction.tool_calls]
     case["additional_metadata"] = metadata
     return case
+
+
+def _hf_tool(call: dict[str, Any]) -> dict[str, Any]:
+    # Different tools may give the same argument incompatible Arrow types.
+    args = call.get("arguments", call.get("raw_arguments"))
+    if args is not None and not isinstance(args, str):
+        args = json.dumps(args, ensure_ascii=False, sort_keys=True)
+    return {"id": call.get("id"), "name": call["name"], "arguments": args}
+
+
+def export_to_hf_dataset(
+    cassettes: Iterable[Path | str | Cassette] | Path | str | Cassette,
+    output_path: Path | str | None = None,
+) -> Dataset:
+    """Build a local Hugging Face Dataset from cassette paths or loaded cassettes.
+
+    Each recognized chat turn yields one row. ``messages`` contains the input history,
+    ``system_prompt`` the extracted instructions, and ``tools_called`` the reply's calls
+    with arguments stored as text. ``final_output`` is null for tool-only replies.
+    ``tokens_used`` is zero when usage is unavailable.
+
+    Install ``datasets`` to use this exporter. Pass ``output_path`` to save an Arrow
+    dataset locally and reopen it with ``datasets.load_from_disk(output_path)``.
+    """
+    try:
+        from datasets import Dataset, Features, Value
+    except ImportError as exc:
+        raise ImportError(
+            "Hugging Face export requires 'datasets'. Run: pip install datasets"
+        ) from exc
+
+    text = Value("string")
+    tool = {"id": text, "name": text, "arguments": text}
+    message = {
+        "role": text,
+        "content": text,
+        "name": text,
+        "tool_call_id": text,
+        "is_error": Value("bool"),
+        "tool_calls": [tool],
+    }
+    features = Features(
+        {
+            "messages": [message],
+            "system_prompt": text,
+            "tools_called": [tool],
+            "final_output": text,
+            "tokens_used": Value("int64"),
+        }
+    )
+    columns: dict[str, list[Any]] = {name: [] for name in features}
+    sources = [cassettes] if isinstance(cassettes, (Path, str, Cassette)) else cassettes
+    for source in sources:
+        cassette, _ = _load_cassette(source)
+        for entry in cassette.entries:
+            turn = _extract_interaction(entry)
+            if turn is None or entry.response is None:
+                continue
+            columns["messages"].append(
+                [
+                    {**msg, "tool_calls": [_hf_tool(tc) for tc in msg.get("tool_calls", [])]}
+                    for msg in turn.messages
+                ]
+            )
+            columns["system_prompt"].append(turn.system_prompt)
+            columns["tools_called"].append(
+                [_hf_tool(tc.to_metadata_dict()) for tc in turn.tool_calls]
+            )
+            columns["final_output"].append(turn.expected_output)
+            usage = extract_detailed_tokens_from_body(entry.response.body)
+            columns["tokens_used"].append(usage["total"])
+
+    dataset = Dataset.from_dict(columns, features=features)
+    if output_path is not None:
+        dataset.save_to_disk(str(output_path))
+    return dataset
 
 
 def export_promptfoo(

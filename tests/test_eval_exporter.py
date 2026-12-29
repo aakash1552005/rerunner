@@ -1162,3 +1162,53 @@ def test_openai_block_content_keeps_call_and_result_ids(tmp_path: Path) -> None:
     assert history[1]["content"] == "Checking."
     assert history[1]["tool_calls"] == [{"id": "rail-1", "name": "train", "arguments": {}}]
     assert history[2] == {"role": "tool", "content": "On time", "tool_call_id": "rail-1"}
+
+
+def test_hf_dataset_missing_dependency(monkeypatch) -> None:
+    import sys
+
+    import pytest
+
+    from rerunner.eval_exporter import export_to_hf_dataset
+
+    monkeypatch.setitem(sys.modules, "datasets", None)
+    with pytest.raises(ImportError, match="pip install datasets"):
+        export_to_hf_dataset([])
+
+
+def test_hf_dataset_round_trip(tmp_path: Path) -> None:
+    import pytest
+
+    from rerunner.eval_exporter import export_to_hf_dataset
+
+    datasets = pytest.importorskip("datasets")
+    chat = tmp_path / "chat.jsonl"
+    _create_dummy_chat_cassette(chat)
+    cassette = Cassette(tmp_path / "calls.jsonl")
+    url = "https://example.com/messages"
+    request = {"system": "Plan", "messages": [{"role": "user", "content": "Find cafés"}]}
+    reply = {
+        "content": [{"type": "tool_use", "name": "find", "id": "t1", "input": {"q": "café"}}],
+        "usage": {"input_tokens": 8, "output_tokens": 4},
+    }
+    cassette.append(_http_entry(1, url, request, reply, status_code=400))
+    cassette.append(_http_entry(2, url, request, reply))
+
+    output = tmp_path / "dataset"
+    ds = export_to_hf_dataset([chat, cassette], output_path=output)
+    assert isinstance(ds, datasets.Dataset)
+    assert len(ds) == 2
+    assert ds[0]["final_output"].startswith("Deterministic testing")
+    assert ds[0]["tools_called"] == []
+    assert ds[0]["tokens_used"] == 0
+    assert ds[1]["system_prompt"] == "Plan"
+    assert ds[1]["messages"][-1]["content"] == "Find cafés"
+    assert ds[1]["final_output"] is None
+    assert ds[1]["tokens_used"] == 12
+    (call,) = ds[1]["tools_called"]
+    assert call["name"] == "find" and call["id"] == "t1"
+    assert json.loads(call["arguments"]) == {"q": "café"}
+    assert datasets.load_from_disk(str(output)).to_dict() == ds.to_dict()
+    empty = export_to_hf_dataset([])
+    assert not len(empty)
+    assert empty.features == ds.features

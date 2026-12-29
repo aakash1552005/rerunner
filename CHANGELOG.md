@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.17](https://github.com/aakash1552005/rerunner/compare/v0.3.16...v0.3.17) (2026-12-26)
+
+
+### Features
+
+* **cli:** emit SARIF for rerunner doctor cassette audits ([#262](https://github.com/aakash1552005/rerunner/issues/262)) ([fe31b76](https://github.com/aakash1552005/rerunner/commit/fe31b76ba111961cba32de3c03c06c6dc68d9cd7))
+* **cli:** report cassette health and usage across directories ([#264](https://github.com/aakash1552005/rerunner/issues/264)) ([2f6be44](https://github.com/aakash1552005/rerunner/commit/2f6be44d66932737bbea2d0f71730aa0f0b14ecc))
+* **eval:** export chat interactions to a Hugging Face Dataset ([#268](https://github.com/aakash1552005/rerunner/issues/268)) ([7be1214](https://github.com/aakash1552005/rerunner/commit/7be1214819e96a46abef42417144ef048aa7c24d))
+* **integrations:** record and replay Mistral chat with the Python SDK ([#265](https://github.com/aakash1552005/rerunner/issues/265)) ([fde456b](https://github.com/aakash1552005/rerunner/commit/fde456b524544422987d52091d463083d6171991))
+* **integrations:** record and replay Ollama clients and NDJSON streams ([#263](https://github.com/aakash1552005/rerunner/issues/263)) ([d3dcec4](https://github.com/aakash1552005/rerunner/commit/d3dcec48d6691c483d2c661d20dcc739ca7cb222))
+* **reports:** search trace payloads and compare token usage offline ([#267](https://github.com/aakash1552005/rerunner/issues/267)) ([a0f7009](https://github.com/aakash1552005/rerunner/commit/a0f700976a1acdf1c3c528c0f27fd0854970538b))
+
+
+### Bug Fixes
+
+* **stats:** include prompt cache writes and reads in cost estimates ([#270](https://github.com/aakash1552005/rerunner/issues/270)) ([0081715](https://github.com/aakash1552005/rerunner/commit/0081715e50af9bfcdb2ed473b890236243bbd4ca))
+
 ## [0.3.16](https://github.com/aakash1552005/rerunner/compare/v0.3.15...v0.3.16) (2026-12-22)
 
 

@@ -49,10 +49,10 @@ DEFAULT_INPUT_OUTPUT_PRICING_USD = (2.50, 10.00)
 
 
 def decode_usage_response(body: str) -> dict[str, Any]:
-    """Decode JSON or a complete Responses API terminal SSE event.
+    """Decode JSON or a terminal SSE event with unambiguous usage.
 
-    Only completed/incomplete terminal events carry authoritative usage.
-    Reject ambiguous terminal events instead of summing cumulative counts.
+    Responses API uses completed/incomplete events. Chat Completions needs
+    one final usage chunk followed by [DONE]. Never sum cumulative chunks.
     """
     try:
         data = json.loads(body)
@@ -64,6 +64,8 @@ def decode_usage_response(body: str) -> dict[str, Any]:
         raise ValueError("Expected a JSON response object")
 
     terminal: dict[str, Any] | None = None
+    chat_usage = False
+    done = False
     event_name = ""
     lines: list[str] = []
     for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -74,7 +76,11 @@ def decode_usage_response(body: str) -> dict[str, Any]:
         elif not line:
             if lines:
                 raw = "\n".join(lines)
-                if raw != "[DONE]":
+                if done:
+                    raise ValueError("Unexpected event after [DONE]")
+                if raw == "[DONE]":
+                    done = True
+                else:
                     event = json.loads(raw)
                     if not isinstance(event, dict):
                         raise ValueError("Invalid SSE event")
@@ -86,13 +92,21 @@ def decode_usage_response(body: str) -> dict[str, Any]:
                         if not isinstance(response, dict) or terminal is not None:
                             raise ValueError("Invalid or ambiguous terminal response")
                         terminal = response
-                    elif kind in ("response.failed", "error"):
+                    elif kind in ("response.failed", "error") or event.get("error") is not None:
                         raise ValueError("Failed SSE response")
                     elif terminal is not None:
                         raise ValueError("Unexpected event after terminal response")
+                    elif (
+                        event.get("object") == "chat.completion.chunk"
+                        and event.get("usage") is not None
+                    ):
+                        if not isinstance(event["usage"], dict):
+                            raise ValueError("Invalid chat usage")
+                        terminal = event
+                        chat_usage = True
             lines = []
             event_name = ""
-    if lines or terminal is None:
+    if lines or terminal is None or (chat_usage and not done):
         raise ValueError("Missing complete terminal SSE response")
     return terminal
 
@@ -909,7 +923,7 @@ def filter_cassette(
     status_code: int | None = None,
     entry_type: str | None = None,
 ) -> dict[str, Any]:
-    """Filter cassette entries by model, HTTP status code, or entry type and re-sign."""
+    """Filter entries by HTTP model identifier, status code, or entry type and re-sign."""
     loaded = Cassette.load(input_path, verify_integrity=False)
     matched: list[CassetteEntry] = []
     for entry in loaded.entries:
@@ -919,11 +933,19 @@ def filter_cassette(
             not entry.response or entry.response.status_code != status_code
         ):
             continue
-        if model is not None:
-            info = extract_entry_info(entry)
-            target = str(info.get("target", ""))
-            req_body = entry.request.body if entry.request else ""
-            if model.lower() not in target.lower() and model.lower() not in req_body.lower():
+        if model:
+            if entry.entry_type != "http" or entry.request is None:
+                continue
+            # Match model identifiers, not arbitrary prompt text. Some providers
+            # (e.g. Gemini) encode the requested model in the endpoint URL.
+            candidates = (
+                entry.request.url,
+                extract_model_from_bodies(entry.request.body, ""),
+                extract_model_from_bodies("", entry.response.body if entry.response else ""),
+            )
+            if not any(
+                candidate and model.lower() in candidate.lower() for candidate in candidates
+            ):
                 continue
         matched.append(entry)
 

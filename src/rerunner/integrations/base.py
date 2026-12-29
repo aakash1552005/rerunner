@@ -209,6 +209,32 @@ class CohereAdapter:
 
 
 @register_adapter
+class MistralAdapter:
+    """Official Mistral SDK, with both sync and async chat APIs."""
+
+    adapter_name = "mistral"
+
+    @classmethod
+    def can_wrap(cls, client: Any) -> bool:
+        return type(client).__module__.split(".")[0] == "mistralai" and hasattr(
+            client, "sdk_configuration"
+        )
+
+    @classmethod
+    def wrap(
+        cls,
+        client: Any,
+        cassette_path: Path | str,
+        mode: Literal["record", "replay", "fork"] = "replay",
+        fork_step: int | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        from rerunner.integrations.mistral import wrap_mistral_client
+
+        return wrap_mistral_client(client, cassette_path, mode=mode, fork_step=fork_step, **kwargs)
+
+
+@register_adapter
 class LangChainAdapter:
     """Built-in adapter for LangChain Chat Models."""
 

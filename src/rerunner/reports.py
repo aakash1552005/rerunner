@@ -7,20 +7,66 @@ import json
 import math
 import os
 import tomllib
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit
 
-from rerunner.cassette import Cassette
+from rerunner.cassette import Cassette, open_cassette
 from rerunner.cassette_ops import (
     CASSETTE_EXTENSIONS,
     decode_usage_response,
     estimate_entry_cost_usd,
     extract_detailed_tokens_from_body,
     extract_model_from_bodies,
+    verify_cassette_report,
 )
 from rerunner.config import find_pyproject
+from rerunner.models import CassetteEntry
+
+
+def doctor_sarif(cassette_paths: list[Path]) -> dict[str, Any]:
+    """Build file-level SARIF without copying cassette contents or exception text."""
+    messages = {
+        "rerunner/unreadable": "The cassette could not be read or audited.",
+        "rerunner/integrity": "Cassette integrity verification failed.",
+        "rerunner/sensitive-data": "The cassette contains potential unredacted secrets or PII.",
+    }
+    results = []
+
+    for path in cassette_paths:
+        failures = []
+        try:
+            report = verify_cassette_report(path, strict_security=True)
+        except Exception:
+            failures.append("rerunner/unreadable")
+        else:
+            if not report["integrity_valid"]:
+                failures.append("rerunner/integrity")
+            if not report["security_passed"]:
+                failures.append("rerunner/sensitive-data")
+
+        uri = path.as_uri() if path.is_absolute() else quote(path.as_posix())
+        for rule_id in failures:
+            results.append(
+                {
+                    "ruleId": rule_id,
+                    "level": "error",
+                    "message": {"text": messages[rule_id]},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                }
+            )
+
+    rules = [{"id": key, "shortDescription": {"text": text}} for key, text in messages.items()]
+    driver = {"name": "rerunner", "rules": rules}
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": driver}, "results": results}],
+    }
 
 
 def _percentile(values: list[float], pct: float) -> float | None:
@@ -32,64 +78,183 @@ def _percentile(values: list[float], pct: float) -> float | None:
     return round(ordered[min(rank, len(ordered) - 1)], 3)
 
 
-def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]:
-    """Usage, cost and latency for one cassette, in the shape `stats --format` prints.
+def _provider(url: str) -> str:
+    """Use the recorded endpoint, since multiple providers can serve the same model."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return "unknown"
+    for domain, provider in (
+        ("openai.azure.com", "azure-openai"),
+        ("openai.com", "openai"),
+        ("anthropic.com", "anthropic"),
+        ("googleapis.com", "google"),
+        ("groq.com", "groq"),
+        ("mistral.ai", "mistral"),
+        ("deepseek.com", "deepseek"),
+        ("together.xyz", "together"),
+        ("openrouter.ai", "openrouter"),
+        ("cohere.ai", "cohere"),
+        ("cohere.com", "cohere"),
+        ("x.ai", "xai"),
+    ):
+        if host == domain or host.endswith("." + domain):
+            return provider
+    if host.endswith(".amazonaws.com") and "bedrock" in host:
+        return "bedrock"
+    return "unknown"
 
-    Tokens and cost are read from each response body and grouped by model, so two
-    providers in one cassette stay separate. Latency is the sum of a call's
-    recorded chunk delays; a call with no delays adds no latency sample. The
-    legacy `--json` keys are all still here: this only adds fields.
-    """
+
+def collect_stats(path: Path) -> dict[str, Any]:
+    """Report local files in one pass. Fail before printing totals if a recording is unreadable."""
+    directory = path.is_dir()
+    if directory:
+
+        def fail(exc: OSError) -> None:
+            raise exc
+
+        files = sorted(
+            file
+            for root, _, names in os.walk(path, onerror=fail)
+            for name in names
+            if name.lower().endswith(CASSETTE_EXTENSIONS)
+            and not (file := Path(root) / name).is_symlink()
+            and file.is_file()
+        )
+        if not files:
+            raise ValueError(f"No cassettes found in {path}")
+    elif path.is_file():
+        files = [path]
+    else:
+        raise FileNotFoundError(f"Cassette file not found: {path}")
+
+    disk = uncompressed = 0
+    metadata = None
+
+    def entries() -> Iterator[CassetteEntry]:
+        nonlocal disk, uncompressed, metadata
+        for file in files:
+            try:
+                disk += file.stat().st_size
+                with open_cassette(file, measure=True) as source:
+                    if directory and not source.metadata.model_fields_set:
+                        raise ValueError("Missing cassette header")
+                    if not directory:
+                        metadata = source.metadata.model_dump()
+                    yield from source
+                    uncompressed += source.uncompressed_bytes
+            except Exception as exc:
+                # Validation errors can contain recorded request and response data.
+                raise ValueError(f"Cannot read cassette {file}") from exc
+
+    data = _summarize(entries(), path)
+    data["metadata"] = metadata
+    data["cassettes"] = len(files)
+    data["storage"] = {
+        "on_disk_bytes": disk,
+        "uncompressed_bytes": uncompressed,
+        "compression_ratio": round(uncompressed / disk, 6) if disk else None,
+    }
+    return data
+
+
+def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]:
+    """Summarize an already loaded cassette, including unsaved entries."""
+    data = _summarize(cassette.entries, cassette_path)
+    data["metadata"] = cassette.metadata.model_dump() if cassette.metadata else None
+    return data
+
+
+def _summarize(entries: Iterable[CassetteEntry], cassette_path: Path | str) -> dict[str, Any]:
+    """Compute percentiles from all call samples, never from per-file percentiles."""
+    provider_models: dict[tuple[str, str], dict[str, Any]] = {}
+    codes: Counter[int] = Counter()
+    steps = tool_steps = mcp_steps = timeouts = stream_aborts = 0
     models: dict[str, dict[str, Any]] = {}
-    latencies: dict[str, list[float]] = {}
+    latencies: dict[tuple[str | None, str], list[float]] = {}
     all_latencies: list[float] = []
     total_chars = http_steps = side_effect_steps = 0
     prompt_tokens = completion_tokens = total_tokens = 0
     cost = 0.0
-    for entry in cassette.entries:
+    for entry in entries:
+        steps += 1
+        error = (entry.side_effect_exception or "").lower()
+        timed_out = "timeout" in error or "timed out" in error
+        if entry.entry_type == "tool":
+            tool_steps += 1
+            mcp_steps += int((entry.side_effect_name or "").startswith("mcp:"))
+        if entry.entry_type == "http" and entry.response:
+            code = entry.response.status_code
+            codes[code] += 1
+            timed_out = timed_out or code in (408, 504)
+            stream_aborts += int(entry.response.terminal_stream_fault is not None)
+        timeouts += int(timed_out)
         if entry.entry_type == "http" and entry.request and entry.response:
             http_steps += 1
             total_chars += len(entry.request.body) + len(entry.response.body)
             usage = extract_detailed_tokens_from_body(entry.response.body)
             model = extract_model_from_bodies(entry.request.body, entry.response.body) or "unknown"
-            row = models.setdefault(
-                model,
-                {
-                    "model": model,
-                    "calls": 0,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "estimated_cost_usd": 0.0,
-                },
+            provider = _provider(entry.request.url)
+            entry_cost = estimate_entry_cost_usd(
+                usage["prompt"],
+                usage["completion"],
+                usage["total"],
+                model=model,
+                cache_creation_input_tokens=usage["cache_creation_input_tokens"],
+                cache_read_input_tokens=usage["cache_read_input_tokens"],
             )
-            row["calls"] += 1
-            row["prompt_tokens"] += usage["prompt"]
-            row["completion_tokens"] += usage["completion"]
-            row["total_tokens"] += usage["total"]
+            # Retain the original model-only rows for JSON and CSV consumers.
+            empty = {
+                "model": model,
+                "calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            }
+            for group in (
+                models.setdefault(model, empty),
+                provider_models.setdefault((provider, model), {**empty, "provider": provider}),
+            ):
+                group["calls"] += 1
+                group["prompt_tokens"] += usage["prompt"]
+                group["completion_tokens"] += usage["completion"]
+                group["total_tokens"] += usage["total"]
+                group["estimated_cost_usd"] += entry_cost
+            # Keep legacy per-call rounding for existing model-only rows.
+            models[model]["estimated_cost_usd"] = round(models[model]["estimated_cost_usd"], 6)
             prompt_tokens += usage["prompt"]
             completion_tokens += usage["completion"]
             total_tokens += usage["total"]
-            entry_cost = estimate_entry_cost_usd(
-                usage["prompt"], usage["completion"], usage["total"], model=model
-            )
-            row["estimated_cost_usd"] = round(row["estimated_cost_usd"] + entry_cost, 6)
             cost += entry_cost
             if entry.response.chunk_delays_ms:
                 latency = float(sum(entry.response.chunk_delays_ms))
                 if latency > 0:
-                    latencies.setdefault(model, []).append(latency)
+                    latencies.setdefault((None, model), []).append(latency)
+                    latencies.setdefault((provider, model), []).append(latency)
                     all_latencies.append(latency)
         elif entry.entry_type == "side_effect":
             side_effect_steps += 1
-    for row in models.values():
-        samples = latencies.get(row["model"], [])
+    for row in [*models.values(), *provider_models.values()]:
+        row["estimated_cost_usd"] = round(row["estimated_cost_usd"], 6)
+        samples = latencies.get((row.get("provider"), row["model"]), [])
         row["p50_ms"] = _percentile(samples, 50)
         row["p95_ms"] = _percentile(samples, 95)
     estimated_tokens = max(1, total_chars // 4)
     return {
         "cassette": str(cassette_path),
-        "total_steps": len(cassette.entries),
+        "total_steps": steps,
+        "tool_steps": tool_steps,
+        "mcp_steps": mcp_steps,
+        "status_codes": {str(k): count for k, count in sorted(codes.items())},
+        "status_groups": {
+            "2xx": sum(count for code, count in codes.items() if 200 <= code < 300),
+            "429": codes[429],
+            "5xx": sum(count for code, count in codes.items() if 500 <= code < 600),
+        },
+        "timeouts": timeouts,
+        "stream_aborts": stream_aborts,
+        "provider_models": [provider_models[key] for key in sorted(provider_models)],
         "http_steps": http_steps,
         "side_effect_steps": side_effect_steps,
         "calls": http_steps,
@@ -106,7 +271,6 @@ def usage_stats(cassette: Cassette, cassette_path: Path | str) -> dict[str, Any]
         "estimated_tokens_saved": estimated_tokens,
         "estimated_cost_saved_usd": round((estimated_tokens / 1_000_000) * 10.0, 4),
         "estimated_time_saved_seconds": round(http_steps * 1.8, 2),
-        "metadata": cassette.metadata.model_dump() if cassette.metadata else None,
     }
 
 
@@ -495,6 +659,34 @@ def generate_savings_markdown(
     return "\n".join(md)
 
 
+def _trace_preview(text: str, limit: int) -> str:
+    """Offer a foldable view only for complete JSON objects and arrays."""
+    raw = f"<pre>{html.escape(text[:limit]) or '(empty)'}</pre>"
+    if len(text) > limit or not text.lstrip().startswith(("{", "[")):
+        return raw
+
+    def node(label: str, value: Any, depth: int) -> str:
+        if not isinstance(value, (list, dict)) or depth >= 12:
+            content = json.dumps(value, ensure_ascii=False)
+            return f"<div>{html.escape(label)}: {html.escape(content)}</div>"
+        items = value.items() if isinstance(value, dict) else enumerate(value)
+        children = "".join(node(str(k), v, depth + 1) for k, v in items)
+        size = f"[{len(value)}]" if isinstance(value, list) else f"{{{len(value)}}}"
+        attributes = ' class="json-tree"' if depth == 0 else ""
+        return (
+            f"<details{attributes}><summary>{html.escape(label)} {size}</summary>"
+            f"<div>{children}</div></details>"
+        )
+
+    try:
+        tree = node("Explore JSON", json.loads(text), 0)
+        # Escaped unpaired surrogates can decode to text that cannot be written as UTF-8.
+        tree.encode("utf-8")
+    except (ValueError, RecursionError):
+        return raw
+    return tree + raw
+
+
 def generate_trace_html_report(cassette_path: Path | str) -> str:
     """Render a zero-CDN interactive HTML flight trace timeline for a cassette."""
     from rerunner.cassette import Cassette
@@ -517,8 +709,9 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
     )
 
     step_cards: list[str] = []
-    for entry in cassette.entries:
-        info = extract_entry_info(entry)
+    steps = [(entry, extract_entry_info(entry)) for entry in cassette.entries]
+    peak = max((info["tokens"] or 0 for _, info in steps), default=0)
+    for entry, info in steps:
         kind = "http" if entry.entry_type == "http" else "tool"
         is_error = info["status"] == "Error" or (
             info["status"].isdigit() and int(info["status"]) >= 400
@@ -526,9 +719,15 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
         status_cls = "err" if is_error else "ok"
         tokens_label = f"{info['tokens']:,} tok" if info["tokens"] else "-"
 
+        meter = (
+            f'<meter aria-label="Tokens used" min="0" max="{peak}" value="{info["tokens"]}" '
+            f'title="Peak step: {peak:,} tokens"></meter>'
+            if info["tokens"]
+            else ""
+        )
         if entry.entry_type == "http" and entry.request and entry.response:
-            req_preview = html.escape(entry.request.body[:2000])
-            resp_preview = html.escape(entry.response.body[:2000])
+            req_preview = _trace_preview(entry.request.body, 2000)
+            resp_preview = _trace_preview(entry.response.body, 2000)
             chunk_info = (
                 f"SSE Chunks: {len(entry.response.chunks)}"
                 if entry.response.is_streaming
@@ -536,12 +735,12 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
             )
             detail_html = (
                 f'<div class="detail-grid">'
-                f"<div><h4>Request ({html.escape(chunk_info)})</h4><pre>{req_preview or '(empty)'}</pre></div>"
-                f"<div><h4>Response ({html.escape(info['status'])})</h4><pre>{resp_preview or '(empty)'}</pre></div>"
+                f"<div><h4>Request ({html.escape(chunk_info)})</h4>{req_preview}</div>"
+                f"<div><h4>Response ({html.escape(info['status'])})</h4>{resp_preview}</div>"
                 f"</div>"
             )
         else:
-            args_json = html.escape(
+            args_json = _trace_preview(
                 json.dumps(
                     {
                         "args": entry.side_effect_args,
@@ -551,19 +750,21 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
                     },
                     indent=2,
                     default=str,
-                )[:3000]
+                ),
+                3000,
             )
-            detail_html = f'<div class="detail-grid"><div><h4>Tool Execution</h4><pre>{args_json}</pre></div></div>'
+            detail_html = (
+                f'<div class="detail-grid"><div><h4>Tool Execution</h4>{args_json}</div></div>'
+            )
 
         step_cards.append(
-            f'<details class="step-card" data-kind="{kind}" data-err="{"1" if is_error else "0"}" '
-            f'data-text="{html.escape(info["target"].lower())}">'
+            f'<details class="step-card" data-kind="{kind}" data-err="{"1" if is_error else "0"}">'
             f"<summary>"
             f'<span class="step-num">#{info["step"]}</span>'
             f'<span class="kind {kind}">{html.escape(info["type"])}</span>'
             f'<span class="target">{html.escape(info["target"])}</span>'
             f'<span class="pill {status_cls}">{html.escape(info["status"])}</span>'
-            f'<span class="meta">{html.escape(tokens_label)} · {html.escape(info["latency"])}</span>'
+            f'<span class="meta">{html.escape(tokens_label)} · {html.escape(info["latency"])}{meter}</span>'
             f"</summary>"
             f"{detail_html}"
             f"</details>"
@@ -594,13 +795,24 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
     .btn {{ background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:0.5rem; padding:0.45rem 0.8rem; cursor:pointer; font-size:0.85rem; }}
     .btn.active {{ border-color:var(--cyan); color:var(--cyan); }}
     .step-card {{ background:var(--surface); border:1px solid var(--border); border-radius:0.65rem; margin-bottom:0.6rem; padding:0.7rem 0.9rem; }}
-    summary {{ display:flex; gap:0.6rem; align-items:center; cursor:pointer; list-style:none; }}
+    .step-card > summary {{ display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center; cursor:pointer; list-style:none; }}
     .step-num {{ font-weight:700; color:var(--muted); min-width:2.5rem; }}
     .kind {{ font-size:0.75rem; font-weight:700; padding:0.12rem 0.45rem; border-radius:0.35rem; background:#1e293b; color:var(--cyan); }}
     .kind.tool {{ color:var(--amber); }}
     .target {{ flex:1; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.85rem; overflow-wrap:anywhere; }}
     .meta {{ color:var(--muted); font-size:0.8rem; white-space:nowrap; }}
-    .detail-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:0.8rem; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border); }}
+    meter {{ display:block; width:7rem; height:0.75rem; }}
+    .json-tree {{ max-height:280px; overflow:auto; font:0.8rem/1.6 ui-monospace,monospace; overflow-wrap:anywhere; }}
+    .json-tree summary {{ cursor:pointer; color:var(--cyan); }}
+    .json-tree > div, .json-tree details > div {{ padding-left:1em; border-left:1px solid var(--border); }}
+    .json-tree[open] + pre {{ display:none; }}
+    @media (max-width: 620px) {{
+      .toolbar input, .target {{ flex-basis:100%; }}
+      .target {{ order:1; }}
+      .step-num {{ min-width:0; }}
+      .meta {{ margin-left:auto; }}
+    }}
+    .detail-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:0.8rem; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border); }}
     h4 {{ font-size:0.78rem; color:var(--muted); text-transform:uppercase; margin-bottom:0.35rem; }}
     pre {{ background:#020617; border:1px solid var(--border); border-radius:0.5rem; padding:0.65rem; font-size:0.78rem; overflow-x:auto; white-space:pre-wrap; word-break:break-word; max-height:280px; }}
   </style>
@@ -618,7 +830,7 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
       </div>
     </header>
     <div class="toolbar">
-      <input id="q" type="search" placeholder="Filter by URL, method, or tool name..." oninput="filterSteps()">
+      <input id="q" type="search" aria-label="Search steps" placeholder="Search steps and payload previews..." oninput="filterSteps()">
       <button class="btn active" onclick="setKind('all', this)">All</button>
       <button class="btn" onclick="setKind('http', this)">HTTP</button>
       <button class="btn" onclick="setKind('tool', this)">Tool</button>
@@ -627,6 +839,8 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
     <main id="steps">{cards_markup}</main>
   </div>
   <script>
+    const steps = Array.from(document.querySelectorAll('.step-card'),
+      el => [el, el.textContent.toLowerCase()]);
     let activeKind = 'all';
     function setKind(kind, btn) {{
       activeKind = kind;
@@ -636,8 +850,8 @@ def generate_trace_html_report(cassette_path: Path | str) -> str:
     }}
     function filterSteps() {{
       const q = (document.getElementById('q').value || '').toLowerCase();
-      document.querySelectorAll('.step-card').forEach(el => {{
-        const matchesText = !q || el.dataset.text.includes(q);
+      steps.forEach(([el, text]) => {{
+        const matchesText = !q || text.includes(q);
         const matchesKind = activeKind === 'all'
           || (activeKind === 'err' && el.dataset.err === '1')
           || el.dataset.kind === activeKind;

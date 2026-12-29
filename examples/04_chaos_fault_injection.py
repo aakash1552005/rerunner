@@ -31,10 +31,13 @@ def run_agent_with_retry(client: httpx.Client, prompt: str, max_retries: int = 3
             console.print("[green][+] Success on primary model![/green]")
             return str(resp.json()["choices"][0]["message"]["content"])
 
-        if resp.status_code == 429:
-            console.print(
-                f"[red][!] Rate limited (HTTP 429): {resp.json().get('error', {}).get('message')}[/red]"
-            )
+        if resp.status_code in (429, 503):
+            if resp.status_code == 429:
+                console.print(
+                    f"[red][!] Rate limited (HTTP 429): {resp.json().get('error', {}).get('message')}[/red]"
+                )
+            else:
+                console.print("[red][!] Service unavailable (HTTP 503)[/red]")
             if attempt < max_retries:
                 backoff = 0.05 * (2 ** (attempt - 1))
                 console.print(f"[dim]Backing off for {backoff:.2f}s...[/dim]")

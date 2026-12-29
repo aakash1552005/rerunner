@@ -1,4 +1,4 @@
-"""Synchronous HTTPX transport for buffered and SSE cassette recording and replay."""
+"""Synchronous HTTPX transport for buffered, SSE and NDJSON cassette recording and replay."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Literal
 
 import httpx
 
+from rerunner._streaming import sanitize_stream, stream_kind
 from rerunner.cassette import Cassette, CassetteError
 from rerunner.matcher import (
     MatchingStrategy,
@@ -23,18 +24,10 @@ from rerunner.sanitizer import (
     PiiRedactor,
     sanitize_body,
     sanitize_buffered_response,
-    sanitize_chunks,
     sanitize_headers,
     sanitize_url,
 )
 from rerunner.storage import cassette_exists, resolve_cassette_ref
-
-
-def _is_event_stream(headers: httpx.Headers) -> bool:
-    """Return whether headers describe a server-sent event stream."""
-    content_type = str(headers.get("content-type", ""))
-    media_type = content_type.partition(";")[0].strip().lower()
-    return media_type == "text/event-stream"
 
 
 class _ReplayByteStream(httpx.SyncByteStream):
@@ -82,6 +75,7 @@ class _RecordingSyncByteStream(httpx.SyncByteStream):
         pii_redactor: PiiRedactor | None = None,
     ) -> None:
         self.real_response = real_response
+        self.ndjson = stream_kind(real_response.headers) == "ndjson"
         self.request = request
         self.step = step
         self.cassette = cassette
@@ -99,7 +93,10 @@ class _RecordingSyncByteStream(httpx.SyncByteStream):
     def __iter__(self) -> Iterator[bytes]:
         self._last_chunk_time = time.perf_counter()
         try:
-            for chunk in self.real_response.iter_raw():
+            source = (
+                self.real_response.iter_bytes() if self.ndjson else self.real_response.iter_raw()
+            )
+            for chunk in source:
                 now = time.perf_counter()
                 delay_ms = (
                     (now - self._last_chunk_time) * 1000.0
@@ -109,7 +106,7 @@ class _RecordingSyncByteStream(httpx.SyncByteStream):
                 self._last_chunk_time = now
                 self.chunks.append(chunk)
                 self.chunk_delays_ms.append(round(delay_ms, 2))
-                if b"data: [DONE]" in chunk:
+                if not self.ndjson and b"data: [DONE]" in chunk:
                     self._stream_completed = True
                 yield chunk
             self._stream_completed = True
@@ -144,7 +141,6 @@ class _RecordingSyncByteStream(httpx.SyncByteStream):
         ):
             return
 
-        response_bytes = b"".join(self.chunks)
         cleaned_headers = sanitize_headers(
             normalize_headers(dict(self.request.headers)), pii_redactor=self.pii_redactor
         )
@@ -152,13 +148,8 @@ class _RecordingSyncByteStream(httpx.SyncByteStream):
         cleaned_req_body = sanitize_body(
             normalize_body(self.body_bytes), pii_redactor=self.pii_redactor
         )
-        cleaned_resp_body = sanitize_body(
-            response_bytes.decode("utf-8", errors="replace"), pii_redactor=self.pii_redactor
-        )
-
-        cleaned_chunks = sanitize_chunks(
-            [chunk.decode("utf-8", errors="replace") for chunk in self.chunks],
-            pii_redactor=self.pii_redactor,
+        cleaned_resp_body, cleaned_chunks = sanitize_stream(
+            self.chunks, ndjson=self.ndjson, pii_redactor=self.pii_redactor
         )
 
         cleaned_resp_headers = sanitize_headers(
@@ -320,7 +311,7 @@ class CassetteTransport(httpx.BaseTransport):
         # LIVE EXECUTION (Record or Fork after fork_step)
         real_response = self.real_transport.handle_request(request)
 
-        is_streaming = _is_event_stream(real_response.headers)
+        is_streaming = stream_kind(real_response.headers) is not None
 
         live_return_headers = dict(real_response.headers)
         live_return_headers.pop("content-encoding", None)
