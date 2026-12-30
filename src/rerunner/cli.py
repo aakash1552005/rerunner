@@ -41,6 +41,8 @@ from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
     collect_stats,
     compare_cost_regression,
+    diff_junit,
+    doctor_junit,
     doctor_sarif,
     export_cost_html_report,
     export_trace_html_report,
@@ -288,8 +290,23 @@ def diff(
         "--fail-on-drift",
         help="Exit with code 1 if structural drift is detected between the cassettes.",
     ),
+    output_format: str = typer.Option(
+        "table",
+        "--format",
+        "-f",
+        help="Diff output format: table or junit. junit exits with code 1 on any drift.",
+    ),
 ) -> None:
     """Compare cassettes and highlight added steps in green and removed steps in red."""
+    fmt = output_format.lower()
+    if fmt not in ("table", "junit"):
+        raise typer.BadParameter("must be one of: table, junit", param_hint="--format")
+    if fmt == "junit":
+        junit = diff_junit(cassette_a, cassette_b)
+        typer.echo(junit.xml)
+        if junit.failures:
+            raise typer.Exit(code=1)
+        return
     try:
         report = diff_cassettes_report(cassette_a, cassette_b)
     except Exception as exc:
@@ -779,19 +796,25 @@ def doctor(
         help="Polling interval in seconds when --watch is enabled.",
     ),
     output_format: str = typer.Option(
-        "table", "--format", "-f", help="Audit output format: table or sarif."
+        "table", "--format", "-f", help="Audit output format: table, sarif or junit."
     ),
 ) -> None:
     """Diagnose the environment, or audit supplied cassettes for integrity and secrets."""
     fmt = output_format.lower()
-    if fmt not in ("table", "sarif"):
-        raise typer.BadParameter("must be one of: table, sarif", param_hint="--format")
-    if fmt == "sarif":
+    if fmt not in ("table", "sarif", "junit"):
+        raise typer.BadParameter("must be one of: table, sarif, junit", param_hint="--format")
+    if fmt != "table":
         if not cassette_paths or watch or summary_only:
             raise typer.BadParameter(
-                "sarif requires cassette paths and cannot be used with --watch or --summary-only",
+                f"{fmt} requires cassette paths and cannot be used with --watch or --summary-only",
                 param_hint="--format",
             )
+        if fmt == "junit":
+            junit = doctor_junit(cassette_paths)
+            typer.echo(junit.xml)
+            if junit.failures:
+                raise typer.Exit(code=1)
+            return
         log = doctor_sarif(cassette_paths)
         typer.echo(json.dumps(log))
         if log["runs"][0]["results"]:

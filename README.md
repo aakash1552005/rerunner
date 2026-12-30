@@ -1012,6 +1012,15 @@ The command writes one SARIF 2.1.0 report to stdout and exits with status 1 if a
 Findings identify files by path and report unreadable files, integrity failures and potential sensitive data without including payloads or exception text.
 This format requires cassette paths and cannot be combined with `--watch` or `--summary-only`.
 
+For the test report of GitLab CI, Jenkins or a GitHub Actions reporter, both `doctor` and `diff` write JUnit XML to stdout with `--format junit`:
+
+```bash
+rerunner doctor tests/cassettes/*.jsonl* --format junit > doctor.xml
+rerunner diff baseline.jsonl candidate.jsonl --format junit > diff.xml
+```
+
+`doctor` has one test case per cassette, with the same restrictions as SARIF, and `diff` one per step. A failed audit, a step that drifted or an unreadable cassette is a `<failure>`, and the command then exits with status 1; `diff` does so without `--fail-on-drift` too. Publish the report even on failure.
+
 ## 📜 License
 
 Rerunner is licensed under the [Apache 2.0 License](LICENSE).

@@ -6,19 +6,23 @@ import html
 import json
 import math
 import os
+import re
 import tomllib
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
+from xml.etree import ElementTree  # nosec B405
 
 from rerunner.cassette import Cassette, open_cassette
 from rerunner.cassette_ops import (
     CASSETTE_EXTENSIONS,
     decode_usage_response,
+    diff_cassettes_report,
     estimate_entry_cost_usd,
     extract_detailed_tokens_from_body,
     extract_model_from_bodies,
@@ -28,45 +32,138 @@ from rerunner.config import find_pyproject
 from rerunner.models import CassetteEntry
 
 
+_AUDIT_MESSAGES = {
+    "rerunner/unreadable": "The cassette could not be read or audited.",
+    "rerunner/integrity": "Cassette integrity verification failed.",
+    "rerunner/sensitive-data": "The cassette contains potential unredacted secrets or PII.",
+}
+
+
+def _audit_failures(path: Path) -> list[str]:
+    """Return the rule IDs that a cassette fails, without its contents or exception text."""
+    try:
+        report = verify_cassette_report(path, strict_security=True)
+    except Exception:
+        return ["rerunner/unreadable"]
+    failures = []
+    if not report["integrity_valid"]:
+        failures.append("rerunner/integrity")
+    if not report["security_passed"]:
+        failures.append("rerunner/sensitive-data")
+    return failures
+
+
 def doctor_sarif(cassette_paths: list[Path]) -> dict[str, Any]:
     """Build file-level SARIF without copying cassette contents or exception text."""
-    messages = {
-        "rerunner/unreadable": "The cassette could not be read or audited.",
-        "rerunner/integrity": "Cassette integrity verification failed.",
-        "rerunner/sensitive-data": "The cassette contains potential unredacted secrets or PII.",
-    }
     results = []
 
     for path in cassette_paths:
-        failures = []
-        try:
-            report = verify_cassette_report(path, strict_security=True)
-        except Exception:
-            failures.append("rerunner/unreadable")
-        else:
-            if not report["integrity_valid"]:
-                failures.append("rerunner/integrity")
-            if not report["security_passed"]:
-                failures.append("rerunner/sensitive-data")
-
         uri = path.as_uri() if path.is_absolute() else quote(path.as_posix())
-        for rule_id in failures:
+        for rule_id in _audit_failures(path):
             results.append(
                 {
                     "ruleId": rule_id,
                     "level": "error",
-                    "message": {"text": messages[rule_id]},
+                    "message": {"text": _AUDIT_MESSAGES[rule_id]},
                     "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
                 }
             )
 
-    rules = [{"id": key, "shortDescription": {"text": text}} for key, text in messages.items()]
+    rules = [
+        {"id": key, "shortDescription": {"text": text}} for key, text in _AUDIT_MESSAGES.items()
+    ]
     driver = {"name": "rerunner", "rules": rules}
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
         "runs": [{"tool": {"driver": driver}, "results": results}],
     }
+
+
+@dataclass(frozen=True)
+class JUnitReport:
+    """JUnit XML and the number of failed test cases in it."""
+
+    xml: str
+    failures: int
+
+
+@dataclass(frozen=True)
+class _JUnitCase:
+    name: str
+    failure: str = ""  # empty when the case passed
+    failure_type: str = ""
+    details: str = ""
+
+
+def _xml_text(text: str) -> str:
+    """Replace characters that XML 1.0 cannot represent, even as an escape."""
+    return re.sub(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]", "\ufffd", text)
+
+
+def _junit_report(command: str, suite_name: str, cases: list[_JUnitCase]) -> JUnitReport:
+    failures = sum(bool(case.failure) for case in cases)
+    counts = {"tests": str(len(cases)), "failures": str(failures), "errors": "0"}
+    root = ElementTree.Element("testsuites", counts)
+    suite = ElementTree.SubElement(root, "testsuite", {"name": _xml_text(suite_name), **counts})
+    for case in cases:
+        testcase = ElementTree.SubElement(
+            suite, "testcase", {"classname": f"rerunner.{command}", "name": _xml_text(case.name)}
+        )
+        if case.failure:
+            failure = ElementTree.SubElement(
+                testcase,
+                "failure",
+                {"message": _xml_text(case.failure), "type": case.failure_type},
+            )
+            failure.text = _xml_text(case.details or case.failure)
+    ElementTree.indent(root)
+    # ASCII with character references survives any console or redirect encoding.
+    return JUnitReport(ElementTree.tostring(root, encoding="us-ascii").decode("ascii"), failures)
+
+
+def doctor_junit(cassette_paths: list[Path]) -> JUnitReport:
+    """Build one JUnit test case per audited cassette, without cassette contents."""
+    cases = []
+    for path in cassette_paths:
+        rule_ids = _audit_failures(path)
+        cases.append(
+            _JUnitCase(
+                name=path.as_posix(),
+                failure=" ".join(_AUDIT_MESSAGES[rule_id] for rule_id in rule_ids),
+                failure_type=", ".join(rule_ids),
+            )
+        )
+    return _junit_report("doctor", "rerunner doctor", cases)
+
+
+def diff_junit(cassette_a: Path, cassette_b: Path) -> JUnitReport:
+    """Build one JUnit test case per compared step. A step that drifted is a failure."""
+    suite_name = f"rerunner diff {cassette_a.as_posix()} {cassette_b.as_posix()}"
+    try:
+        report = diff_cassettes_report(cassette_a, cassette_b)
+    except Exception:
+        unreadable = _JUnitCase(
+            name="load cassettes",
+            failure="The cassettes could not be read or compared.",
+            failure_type="rerunner/unreadable",
+        )
+        return _junit_report("diff", suite_name, [unreadable])
+
+    def describe(step: dict[str, Any], side: str) -> str:
+        target = step[f"{side}_target"]
+        return f"{target} [{step[f'{side}_status']}]" if target else "<missing>"
+
+    cases = [
+        _JUnitCase(
+            name=f"step {step['index']}: {step['a_target'] or step['b_target']}",
+            failure=", ".join(step["reasons"]),
+            failure_type="rerunner/drift",
+            details=f"A: {describe(step, 'a')}\nB: {describe(step, 'b')}",
+        )
+        for step in report["steps"]
+    ]
+    return _junit_report("diff", suite_name, cases)
 
 
 def _percentile(values: list[float], pct: float) -> float | None:

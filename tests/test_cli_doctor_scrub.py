@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 from importlib.util import find_spec
+from xml.etree import ElementTree
 
 import pytest
 import httpx
@@ -119,11 +120,72 @@ def test_doctor_sarif_reports_failures_without_payloads(
     }
 
 
+@pytest.mark.parametrize("output_format", ["sarif", "junit"])
 @pytest.mark.parametrize("args", [[], ["a.jsonl", "--watch"], ["a.jsonl", "--summary-only"]])
-def test_doctor_sarif_requires_one_shot_audit(args: list[str]) -> None:
-    result = runner.invoke(app, ["doctor", "--format", "sarif", *args])
+def test_doctor_reports_require_one_shot_audit(output_format: str, args: list[str]) -> None:
+    result = runner.invoke(app, ["doctor", "--format", output_format, *args])
     assert result.exit_code == 2
-    assert "sarif" in result.output
+    assert output_format in result.output
+
+
+def test_doctor_junit_clean(tmp_path: Path) -> None:
+    path = tmp_path / "clean.jsonl.gz"
+    Cassette(path).save()
+
+    result = runner.invoke(app, ["doctor", str(path), "--format", "junit"])
+
+    assert result.exit_code == 0, result.output
+    root = ElementTree.fromstring(result.stdout)
+    assert root.tag == "testsuites"
+    suite = root.find("testsuite")
+    assert suite is not None
+    assert (suite.get("tests"), suite.get("failures")) == ("1", "0")
+    [case] = suite.findall("testcase")
+    assert case.get("name") == path.as_posix()
+    assert case.get("classname") == "rerunner.doctor"
+    assert case.find("failure") is None
+
+
+def test_doctor_junit_reports_failures_without_payloads(tmp_path: Path) -> None:
+    secret = "sk-proj-" + "a" * 36
+    leaky = tmp_path / "sessión & 1.jsonl"
+    cassette = Cassette(leaky)
+    cassette.append(
+        CassetteEntry(
+            step=1,
+            entry_type="http",
+            request=RecordedRequest(method="GET", url="https://example.org/health"),
+            response=RecordedResponse(status_code=200, body=f"before {secret}"),
+        )
+    )
+    cassette.save()
+    leaky.write_text(leaky.read_text().replace("before", "after"))
+    malformed = tmp_path / "invalid.jsonl"
+    malformed.write_text(json.dumps({"created_at": secret}))
+    clean = tmp_path / "clean.jsonl"
+    Cassette(clean).save()
+
+    result = runner.invoke(
+        app, ["doctor", "--format", "junit", str(leaky), str(malformed), str(clean)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert secret not in result.output
+    root = ElementTree.fromstring(result.stdout)
+    assert (root.get("tests"), root.get("failures")) == ("3", "2")
+    failures = {case.get("name"): case.find("failure") for case in root.iter("testcase")}
+    assert failures[clean.as_posix()] is None
+    unreadable = failures[malformed.as_posix()]
+    assert unreadable is not None
+    assert unreadable.get("type") == "rerunner/unreadable"
+    assert unreadable.get("message") == "The cassette could not be read or audited."
+    both = failures[leaky.as_posix()]
+    assert both is not None
+    assert both.get("type") == "rerunner/integrity, rerunner/sensitive-data"
+    assert both.text == (
+        "Cassette integrity verification failed. "
+        "The cassette contains potential unredacted secrets or PII."
+    )
 
 
 def test_cli_doctor_rejects_secret_leaks_in_url_chunks_and_tools(tmp_path: Path) -> None:

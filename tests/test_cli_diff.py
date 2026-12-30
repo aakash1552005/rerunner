@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from xml.etree import ElementTree
+
 import pytest
 from rich.console import Console
 from typer.testing import CliRunner
@@ -193,3 +195,67 @@ def test_cli_diff_step_colors(
     assert no_color.exit_code == redirected.exit_code
     assert not re.search(r"\x1b\[(?:\d+;)*3[0-7]m", no_color.stdout)
     assert re.sub(r"\x1b\[[0-9;]*m", "", no_color.stdout) == redirected.stdout
+
+
+def _tool_cassette(path: Path, *names: str) -> Path:
+    cassette = Cassette(path)
+    for step, name in enumerate(names, start=1):
+        cassette.append(CassetteEntry(step=step, entry_type="tool", side_effect_name=name))
+    cassette.save()
+    return path
+
+
+def test_diff_junit_without_drift(tmp_path: Path) -> None:
+    a = _tool_cassette(tmp_path / "a.jsonl", "search", "answer")
+    b = _tool_cassette(tmp_path / "b.jsonl", "search", "answer")
+
+    result = runner.invoke(app, ["diff", str(a), str(b), "--format", "junit"])
+
+    assert result.exit_code == 0, result.output
+    root = ElementTree.fromstring(result.stdout)
+    assert root.tag == "testsuites"
+    suite = root.find("testsuite")
+    assert suite is not None
+    assert (suite.get("tests"), suite.get("failures")) == ("2", "0")
+    assert [case.get("name") for case in suite.findall("testcase")] == [
+        "step 1: search(...)",
+        "step 2: answer(...)",
+    ]
+    assert list(root.iter("failure")) == []
+
+
+def test_diff_junit_fails_each_step_that_drifted(tmp_path: Path) -> None:
+    a = _tool_cassette(tmp_path / "a.jsonl", "search", "lookup")
+    # A tool name can hold what XML 1.0 has no way to write.
+    b = _tool_cassette(tmp_path / "b.jsonl", "search", "<bell\x07>é", "extra")
+
+    result = runner.invoke(app, ["diff", str(a), str(b), "--format", "junit"])
+
+    assert result.exit_code == 1, result.output
+    root = ElementTree.fromstring(result.stdout)
+    assert (root.get("tests"), root.get("failures")) == ("3", "2")
+    same, modified, added = [case.find("failure") for case in root.iter("testcase")]
+    assert same is None
+    assert modified is not None
+    assert modified.get("message") == "Target modified"
+    assert modified.get("type") == "rerunner/drift"
+    assert modified.text == "A: lookup(...) [OK]\nB: <bell\ufffd>é(...) [OK]"
+    assert added is not None
+    assert added.get("message") == "Added in B"
+    assert added.text == "A: <missing>\nB: extra(...) [OK]"
+
+
+def test_diff_junit_reports_an_unreadable_cassette(tmp_path: Path) -> None:
+    a = _tool_cassette(tmp_path / "a.jsonl", "search")
+
+    result = runner.invoke(app, ["diff", str(a), str(tmp_path / "gone.jsonl"), "-f", "junit"])
+
+    assert result.exit_code == 1, result.output
+    [failure] = ElementTree.fromstring(result.stdout).iter("failure")
+    assert failure.get("message") == "The cassettes could not be read or compared."
+
+
+def test_diff_rejects_an_unknown_format() -> None:
+    result = runner.invoke(app, ["diff", "a.jsonl", "b.jsonl", "--format", "sarif"])
+    assert result.exit_code == 2
+    assert "table, junit" in result.output
