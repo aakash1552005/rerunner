@@ -383,6 +383,8 @@ def _make_handler(config: ProxyReplayConfig) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body)
 
         def _send_recorded_response(self, recorded: RecordedResponse) -> None:
+            if recorded.synthetic_delay_ms:
+                time.sleep(recorded.synthetic_delay_ms / 1000.0)
             self.send_response(recorded.status_code)
             self._send_cors_headers()
             has_ct = False

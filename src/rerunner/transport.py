@@ -12,6 +12,7 @@ from typing import Literal
 import httpx
 
 from rerunner._streaming import sanitize_stream, stream_kind
+from rerunner._replay_delay import replay_delay
 from rerunner.cassette import Cassette, CassetteError
 from rerunner.matcher import (
     MatchingStrategy,
@@ -287,6 +288,14 @@ class CassetteTransport(httpx.BaseTransport):
                 )
 
             # Replay streaming chunks if response was recorded as stream
+            if match.response.synthetic_delay_ms:
+                delay, will_timeout = replay_delay(request, match.response.synthetic_delay_ms)
+                time.sleep(delay)
+                if will_timeout:
+                    raise httpx.ReadTimeout(
+                        "Injected replay response delay exceeded read timeout", request=request
+                    )
+
             if match.response.is_streaming:
                 return httpx.Response(
                     status_code=match.response.status_code,

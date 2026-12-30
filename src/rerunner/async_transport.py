@@ -13,6 +13,7 @@ from typing import Literal
 import httpx
 
 from rerunner._streaming import sanitize_stream, stream_kind
+from rerunner._replay_delay import replay_delay
 from rerunner.cassette import Cassette, CassetteError
 from rerunner.matcher import (
     MatchingStrategy,
@@ -286,6 +287,14 @@ class AsyncCassetteTransport(httpx.AsyncBaseTransport):
                     f"[Async Step {current_step}] No cassette match found in replay mode for "
                     f"{request.method} {cleaned_url} (key: {request_key[:12]}...)"
                 )
+
+            if match.response.synthetic_delay_ms:
+                delay, will_timeout = replay_delay(request, match.response.synthetic_delay_ms)
+                await asyncio.sleep(delay)
+                if will_timeout:
+                    raise httpx.ReadTimeout(
+                        "Injected replay response delay exceeded read timeout", request=request
+                    )
 
             if match.response.is_streaming:
                 return httpx.Response(
