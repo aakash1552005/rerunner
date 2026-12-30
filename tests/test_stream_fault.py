@@ -110,6 +110,7 @@ def test_serialization_schema_preserves_existing_model_fields() -> None:
         "is_base64",
         "http_version",
         "terminal_stream_fault",
+        "synthetic_delay_ms",
     }
     assert schema["required"] == ["status_code"]
     assert schema["properties"]["terminal_stream_fault"]["default"] is None
