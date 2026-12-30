@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -124,33 +125,68 @@ def _merge_codex_toml_config(
     args_json = json.dumps(server_entry["args"])
     section_block = f"[mcp_servers.rerunner]\ncommand = {cmd_json}\nargs = {args_json}\n"
 
-    if "[mcp_servers.rerunner]" in existing_text:
-        # Check whether the existing block already matches
+    try:
+        expected = tomllib.loads(existing_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"Invalid TOML in {target_path}: {exc}") from exc
+
+    servers = expected.setdefault("mcp_servers", {})
+    if not isinstance(servers, dict):
+        raise ValueError(f"Expected 'mcp_servers' table in {target_path}")
+    current = servers.get("rerunner")
+    if "rerunner" in servers and not isinstance(current, dict):
+        raise ValueError(f"Expected 'mcp_servers.rerunner' table in {target_path}")
+    if current is not None and all(
+        current.get(key) == value for key, value in server_entry.items()
+    ):
+        return "unchanged", None
+
+    if current is not None:
+        # Parse table headers rather than matching substrings: quoted keys and
+        # trailing comments are valid TOML, but comments alone are not tables.
         lines = existing_text.splitlines()
-        start_idx = next(
-            i for i, line in enumerate(lines) if line.strip() == "[mcp_servers.rerunner]"
-        )
+        header_indexes = []
+        for i, line in enumerate(lines):
+            if not line.lstrip().startswith("["):
+                continue
+            try:
+                if tomllib.loads(line) == {"mcp_servers": {"rerunner": {}}}:
+                    header_indexes.append(i)
+            except tomllib.TOMLDecodeError:
+                continue
+        if len(header_indexes) != 1:
+            raise ValueError(
+                f"Cannot safely update 'mcp_servers.rerunner' in {target_path}; edit it manually"
+            )
+        start_idx = header_indexes[0]
         end_idx = len(lines)
         for i in range(start_idx + 1, len(lines)):
             if lines[i].strip().startswith("["):
                 end_idx = i
                 break
-        current_block = "\n".join(lines[start_idx:end_idx]).strip() + "\n"
-        if current_block == section_block:
-            return "unchanged", None
-        if dry_run:
-            return "planned", None
         updated_lines = (
             lines[:start_idx] + section_block.rstrip("\n").splitlines() + lines[end_idx:]
         )
         rendered = "\n".join(updated_lines).rstrip() + "\n"
         status = "updated"
     else:
-        if dry_run:
-            return "planned", None
         prefix = existing_text.rstrip()
         rendered = f"{prefix}\n\n{section_block}" if prefix else section_block
         status = "updated" if existing_text else "created"
+
+    # Validate the complete result before previewing, backing up, or writing.
+    # In particular, do not silently discard extra settings from an existing table.
+    servers["rerunner"] = {**(current or {}), **server_entry}
+    try:
+        valid = tomllib.loads(rendered) == expected
+    except tomllib.TOMLDecodeError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            f"Cannot safely update 'mcp_servers.rerunner' in {target_path}; edit it manually"
+        )
+    if dry_run:
+        return "planned", None
 
     backup_path: Path | None = None
     if target_path.exists() and backup:

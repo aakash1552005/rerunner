@@ -213,3 +213,82 @@ def test_configure_clients_windsurf_cline_backup_and_idempotent(tmp_path: Path) 
         home_dir=home_dir,
     )
     assert all(a.status == "unchanged" for a in second_run)
+
+
+def test_cli_setup_codex_ignores_commented_table_header(tmp_path: Path) -> None:
+    import tomllib
+
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir()
+    original = '# Example: [mcp_servers.rerunner]\n[mcp_servers.existing]\ncommand = "echo"\n'
+    config.write_text(original, encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["setup", "--clients", "codex", "--project-dir", str(tmp_path), "--yes"]
+    )
+    assert result.exit_code == 0, result.output
+    assert Path(f"{config}.bak").read_text(encoding="utf-8") == original
+    assert config.read_text(encoding="utf-8").startswith(original)
+    assert tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"] == {
+        "existing": {"command": "echo"},
+        "rerunner": {"command": "rerunner", "args": ["mcp"]},
+    }
+
+
+def test_cli_setup_codex_updates_quoted_table_without_duplicate(tmp_path: Path) -> None:
+    import tomllib
+
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir()
+    original = '[mcp_servers."rerunner"] # existing server\ncommand = "old"\nargs = ["mcp"]\n[mcp_servers.other]\ncommand = "echo"\n'
+    config.write_text(original, encoding="utf-8")
+    args = ["setup", "--clients", "codex", "--project-dir", str(tmp_path), "--yes"]
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert Path(f"{config}.bak").read_text(encoding="utf-8") == original
+    assert tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"] == {
+        "other": {"command": "echo"},
+        "rerunner": {"command": "rerunner", "args": ["mcp"]},
+    }
+    unchanged = config.read_bytes()
+    assert runner.invoke(app, args).exit_code == 0
+    assert config.read_bytes() == unchanged
+
+
+def test_cli_setup_codex_preserves_inline_table_on_unsupported_update(tmp_path: Path) -> None:
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir()
+    original = '[mcp_servers]\nrerunner = {command = "old", args = ["mcp"]}\n'
+    config.write_text(original, encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["setup", "--clients", "codex", "--project-dir", str(tmp_path), "--yes"]
+    )
+    assert result.exit_code == 1
+    assert "Setup error" in result.output
+    assert config.read_text(encoding="utf-8") == original
+    assert not Path(f"{config}.bak").exists()
+
+
+def test_cli_setup_codex_keeps_existing_extra_settings(tmp_path: Path) -> None:
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir()
+    original = (
+        '[mcp_servers.rerunner]\ncommand = "rerunner"\nargs = ["mcp"]\nstartup_timeout_sec = 30\n'
+    )
+    config.write_text(original, encoding="utf-8")
+    args = ["setup", "--clients", "codex", "--project-dir", str(tmp_path), "--yes"]
+
+    # Same effective configuration is unchanged even when it has extra settings.
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert config.read_text(encoding="utf-8") == original
+    assert not Path(f"{config}.bak").exists()
+
+    # Do not replace the whole table if doing so would lose an extra setting.
+    result = runner.invoke(app, [*args, "--command", "uvx"])
+    assert result.exit_code == 1
+    assert "Setup error" in result.output
+    assert config.read_text(encoding="utf-8") == original
+    assert not Path(f"{config}.bak").exists()
