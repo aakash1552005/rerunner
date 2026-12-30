@@ -904,6 +904,21 @@ sensitive data before sharing an export. For tool-only responses the Promptfoo e
 check expects a JSON string containing the ordered tool names and arguments. Adapt your
 provider output to that format before running the assertion.
 
+### Deterministic chaos scenarios
+
+```bash
+rerunner chaos cassettes/agent.jsonl --rate-limit-rate 0.20 --retry-after 2.5 \
+  --latency-jitter-ms 250 --seed 42 -o cassettes/agent-chaos.jsonl
+```
+
+Compile deterministic HTTP errors, delayed responses, and interrupted SSE
+streams into a new offline replay cassette. YAML rules target recorded steps
+or URLs and can combine seeded probabilities with bounded latency. The
+original cassette and its integrity chain remain unchanged. Replay the
+generated cassette using the usual sync/async transports or local proxy.
+See [Chaos engineering](docs/CHAOS_ENGINEERING.md) for policy examples,
+timeout behavior, and retry/fallback limitations.
+
 ### Synthetic cassette fault injection
 
 ```bash
