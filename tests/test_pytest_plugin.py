@@ -610,3 +610,64 @@ def test_strict_order_flag_in_record_and_auto_modes(pytester: pytest.Pytester) -
     res = pytester.runpytest("--rerunner-strict-order")
     assert res.ret == 0
     assert record_cassette.exists()
+
+
+@pytest.mark.parametrize("suffix", [".jsonl.gz", ".cassette.zst"])
+def test_sessionfinish_merges_compressed_worker_shards(
+    pytester: pytest.Pytester, suffix: str
+) -> None:
+    if suffix.endswith(".zst"):
+        pytest.importorskip("zstandard")
+    target = pytester.path / f"recording{suffix}"
+    shards = [target.with_name(f"{target.stem}.gw{i}{target.suffix}") for i in range(2)]
+    for i, shard in enumerate(shards):
+        cassette = Cassette(shard)
+        cassette.append_entry(_make_dummy_entry(1, f"worker_{i}"))
+        cassette.save()
+
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(target)!r}, mode="auto")
+        def test_dummy():
+            pass
+        """
+    )
+    result = pytester.runpytest()
+    assert result.ret == 0
+    merged = Cassette.load(target, verify_integrity=True)
+    assert [entry.step for entry in merged.entries] == [1, 2]
+    assert [
+        json.loads(entry.request.body)["query"] for entry in merged.entries if entry.request
+    ] == ["worker_0", "worker_1"]
+    assert all(not shard.exists() for shard in shards)
+
+
+@pytest.mark.parametrize("suffix", [".gz", ".zst", ".json"])
+def test_merge_worker_shards_discovers_supported_formats_only(tmp_path: Path, suffix: str) -> None:
+    if suffix == ".zst":
+        pytest.importorskip("zstandard")
+    shard = tmp_path / f"session.gw0{suffix}"
+    cassette = Cassette(shard)
+    cassette.append_entry(_make_dummy_entry(1, "worker_0"))
+    cassette.save()
+    # Similar filenames are common in other tools; they are not cassettes.
+    unrelated = tmp_path / f"artifact.gw0{suffix}"
+    unrelated_data = b'{"format_version":"1.0","message":"unrelated artifact"}\n'
+    if suffix == ".gz":
+        import gzip
+
+        unrelated_data = gzip.compress(unrelated_data)
+    elif suffix == ".zst":
+        zstd = pytest.importorskip("zstandard")
+        unrelated_data = zstd.ZstdCompressor().compress(unrelated_data)
+    unrelated.write_bytes(unrelated_data)
+    unsupported = tmp_path / "artifact.gw0.zip"
+    unsupported.write_bytes(b"unrelated archive")
+    results = merge_worker_shards(root_dir=tmp_path)
+    assert len(results) == 1
+    assert not shard.exists()
+    assert len(Cassette.load(tmp_path / f"session{suffix}", verify_integrity=True).entries) == 1
+    assert unrelated.read_bytes() == unrelated_data
+    assert unsupported.read_bytes() == b"unrelated archive"
