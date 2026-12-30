@@ -442,6 +442,56 @@ handler = RerunnerCallbackHandler("cassettes/langchain_callbacks.jsonl", mode="r
 graph.invoke({"input": "research quantum computing"}, config={"callbacks": [handler]})
 ```
 
+#### OpenAI Agents SDK: deterministic tool and handoff replay
+
+Install the optional SDK: `pip install rerunner 'openai-agents>=0.30,<0.31'`.
+Use model **names** on your agents and share a scoped `RunConfig` across
+turns and handoffs. The adapter records model HTTP calls (Responses API by
+default, or Chat Completions with `use_responses=False`) and the results of
+explicitly decorated function tools into the same cassette.
+
+```python
+from agents import Agent, Runner, function_tool
+from rerunner.integrations import openai_agents_session
+from rerunner.side_effects import record_tool
+
+
+@function_tool(failure_error_function=None)
+@record_tool
+async def lookup_booking(reference: str) -> str:
+    return "confirmed"  # Replace with your application's lookup.
+
+
+agent = Agent(
+    name="Booking specialist",
+    model="gpt-4.1-mini",
+    tools=[lookup_booking],
+)
+
+# Use mode="record" once with OPENAI_API_KEY to record real model requests.
+async with openai_agents_session("booking.jsonl", mode="replay") as config:
+    result = await Runner.run(agent, "Check booking DEMO-123", run_config=config)
+```
+
+The SDK runs its normal orchestrator, while the cassette supplies model
+responses and decorated tool results. Replay does not require an API key.
+Unrecorded model requests or decorated tool calls fail closed; passing
+`failure_error_function=None` prevents the SDK from converting that failure
+into a model-visible error message. Tracing export is disabled for the scoped
+run, and no SDK-wide default client is modified.
+
+For deterministic replay, decorate each external function tool and make inputs
+and outputs JSON-serializable. Tools whose outputs depend on mutable context
+must externalize that state; tool bodies are not executed during replay. Custom
+model objects, hosted/WebSocket transports, user hooks, guardrails and other
+unwrapped external I/O are outside this adapter's guarantee. This is a replay
+integration, not an execution sandbox. Review and scrub recorded cassettes
+before sharing them.
+
+See [the booking handoff example](examples/06_openai_agents_sdk.py) for a
+two-agent workflow. The test suite exercises both HTTP APIs with real SDK
+handoffs and tool execution against synthetic, network-free responses.
+
 #### LlamaIndex query engines, retrievers, and agents
 
 The workflow wrappers support **llama-index-core 0.14.26** (the range
