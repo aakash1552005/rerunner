@@ -707,6 +707,28 @@ To enable completion for the current session, run the command for your shell.
 For persistent completion, add the same command to your shell’s startup file
 after `rerunner` is on `PATH`. In Zsh, load `compinit` first.
 
+#### Bootstrap replay CI
+
+From your project's root, run:
+
+```bash
+rerunner init --ci
+```
+
+This creates `.github/workflows/rerunner.yml` and a starter `rerunner.toml`,
+then appends missing local-artifact entries to `.gitignore`. Existing workflow
+and config files are kept unless you explicitly pass `--force`; existing
+ignore rules and replay cassettes are preserved.
+
+The generated GitHub Actions job runs `rerunner doctor` and
+`python -m pytest --rerunner-mode=replay`, with `RERUNNER_MODE=replay` so
+Rerunner-managed sessions fail closed when a recording is missing. It uses
+Python 3.12 and installs Rerunner, pytest, and `requirements.txt` if present.
+Review the workflow and add your project's remaining dependencies before
+committing it. Commit only sanitized cassettes; the job does not sandbox
+unmanaged network calls in your tests. No GitHub credentials or model API keys
+are needed by the scaffold itself.
+
 ```bash
 # Calculate CI cost reductions, token savings, and generate GitHub step summaries
 rerunner cost tests/cassettes --ci-summary
