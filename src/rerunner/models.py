@@ -40,6 +40,7 @@ class RecordedResponse(BaseModel):
     http_version: str = "HTTP/1.1"
     # Only explicit synthetic transport failures change the serialized contract.
     terminal_stream_fault: TerminalStreamFault | None = None
+    synthetic_delay_ms: int | None = Field(default=None, strict=True, ge=0, le=60_000)
 
     def body_bytes(self) -> bytes:
         """Return the buffered response payload for replay."""
@@ -64,6 +65,8 @@ class RecordedResponse(BaseModel):
         # Excluding all defaults/None would invalidate historical hash chains.
         if self.terminal_stream_fault is None:
             data.pop("terminal_stream_fault", None)
+        if self.synthetic_delay_ms is None:
+            data.pop("synthetic_delay_ms", None)
         return data
 
 

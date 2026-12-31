@@ -579,6 +579,64 @@ def fuzz(
     typer.echo(json.dumps(asdict(report)))
 
 
+@app.command()
+def chaos(
+    cassette_path: Path = typer.Argument(..., help="Local sanitized cassette."),
+    output_path: Path | None = typer.Option(None, "--output", "-o", help="New cassette path."),
+    config: Path | None = typer.Option(None, "--config", help="YAML chaos policy."),
+    rate_limit_rate: float | None = typer.Option(None, "--rate-limit-rate", min=0, max=1),
+    retry_after: float | None = typer.Option(None, "--retry-after", min=0, max=60),
+    latency_jitter_ms: int | None = typer.Option(None, "--latency-jitter-ms", min=0, max=60_000),
+    seed: int | None = typer.Option(None, "--seed", help="Override the deterministic policy seed."),
+) -> None:
+    """Compile a deterministic offline resilience scenario into a new cassette."""
+    from rerunner.chaos import Action, ChaosPolicy, Latency, Rule, compile_chaos_cassette
+
+    try:
+        if config is not None:
+            if any(
+                value is not None for value in (rate_limit_rate, retry_after, latency_jitter_ms)
+            ):
+                raise ValueError("--config cannot be combined with inline fault flags")
+            policy = ChaosPolicy.from_yaml(config)
+            if seed is not None:
+                policy = policy.model_copy(update={"seed": seed})
+        else:
+            if retry_after is not None and rate_limit_rate is None:
+                raise ValueError("--retry-after requires --rate-limit-rate")
+            rules: list[Rule] = []
+            if rate_limit_rate is not None:
+                from math import isfinite
+                from math import ceil
+
+                if retry_after is not None and not isfinite(retry_after):
+                    raise ValueError("--retry-after must be finite")
+                rules.append(
+                    Rule(
+                        probability=rate_limit_rate,
+                        action=Action(
+                            inject_status=429,
+                            headers={
+                                "Retry-After": str(
+                                    ceil(retry_after if retry_after is not None else 1)
+                                )
+                            },
+                        ),
+                    )
+                )
+            if latency_jitter_ms is not None:
+                rules.append(Rule(latency=Latency(min_ms=0, max_ms=latency_jitter_ms)))
+            policy = ChaosPolicy(seed=seed if seed is not None else 42, rules=rules)
+        destination = output_path or cassette_path.with_name(
+            cassette_path.stem + ".chaos" + cassette_path.suffix
+        )
+        report = compile_chaos_cassette(cassette_path, destination, policy=policy)
+    except Exception as exc:
+        typer.echo(f"Chaos scenario failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps({"output": str(destination), **asdict(report)}))
+
+
 @app.command(name="export-otel")
 def export_otel(
     cassette_path: Path = typer.Argument(..., help="Path to the .jsonl cassette file"),
