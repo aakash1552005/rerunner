@@ -251,3 +251,107 @@ def configure_clients(
             SetupAction(client=client, path=target, status=status, backup_path=backup_path)
         )
     return actions
+
+
+# Keep the generated workflow on the same pinned Actions as Rerunner's own CI.
+_CI_WORKFLOW = """\
+name: Rerunner replay
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RERUNNER_MODE: replay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install replay and project dependencies
+        run: |
+          python -m pip install rerunner pytest pytest-asyncio
+          if [ -f requirements.txt ]; then python -m pip install -r requirements.txt; fi
+          # Add any project-specific dependencies here.
+      - name: Diagnose replay environment
+        run: rerunner doctor
+      - name: Replay tests (missing cassettes fail closed)
+        run: python -m pytest --rerunner-mode=replay
+"""
+
+_CI_CONFIG = """\
+# Rerunner CI starter configuration.
+# CI enforces replay with RERUNNER_MODE=replay in the generated workflow.
+# Keep existing [tool.rerunner] settings in pyproject.toml.
+# Uncomment and customize only if you need additional sanitizer rules.
+# [sanitizer]
+# custom_patterns = ["INTERNAL-[0-9]+"]
+"""
+
+_CI_IGNORES = (
+    b".venv/",
+    b"__pycache__/",
+    b".pytest_cache/",
+    b".coverage",
+    b".env",
+    b".env.*",
+    b"*.cassette.local.jsonl",
+)
+
+
+def _check_scaffold_path(root: Path, relative: Path) -> Path:
+    """Reject non-file targets and symlink components, even with --force."""
+    path = root
+    for part in relative.parts[:-1]:
+        path /= part
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ValueError(f"Cannot safely scaffold through {path}")
+    path /= relative.name
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Cannot safely write scaffold file {path}")
+    return path
+
+
+def scaffold_ci(project_dir: Path, *, force: bool = False) -> dict[str, str]:
+    """Create replay CI templates, preserving existing files unless explicitly forced."""
+    root = project_dir.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError(f"Not a directory: {root}")
+    files = {
+        Path(".github/workflows/rerunner.yml"): _CI_WORKFLOW.encode(),
+        Path("rerunner.toml"): _CI_CONFIG.encode(),
+    }
+    ignore = Path(".gitignore")
+    # Validate all paths and read the ignore file before any output is written.
+    paths = {relative: _check_scaffold_path(root, relative) for relative in (*files, ignore)}
+    existing_ignore = paths[ignore].read_bytes() if paths[ignore].exists() else b""
+    existing_lines = existing_ignore.splitlines()
+    missing = [line for line in _CI_IGNORES if line not in existing_lines]
+    result: dict[str, str] = {}
+    for relative, content in files.items():
+        target = paths[relative]
+        existed = target.exists()
+        if existed and not force:
+            result[relative.as_posix()] = "kept"
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        result[relative.as_posix()] = "updated" if existed else "created"
+    if missing:
+        newline = b"\r\n" if b"\r\n" in existing_ignore else b"\n"
+        separator = newline if existing_ignore and not existing_ignore.endswith(b"\n") else b""
+        addition = newline.join([b"# Rerunner local artifacts", *missing]) + newline
+        paths[ignore].write_bytes(existing_ignore + separator + addition)
+        result[ignore.as_posix()] = "updated" if existing_ignore else "created"
+    else:
+        result[ignore.as_posix()] = "kept"
+    return result
