@@ -106,7 +106,8 @@ def _fault(response: RecordedResponse, action: Action) -> RecordedResponse | Non
             http_version=response.http_version,
             synthetic_delay_ms=response.synthetic_delay_ms,
         )
-    assert action.drop_stream_chunk_at is not None
+    if action.drop_stream_chunk_at is None:
+        raise ValueError("Missing stream drop position")
     return _stream_prefix(response, action.drop_stream_chunk_at)
 
 
