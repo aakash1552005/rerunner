@@ -154,6 +154,8 @@ def test_session_forwards_pii_redactor_to_transports(tmp_path: Path) -> None:
     "remote_uri",
     [
         "s3://rerunner-test-bucket/cassettes/run.cassette.zst",
+        "r2://rerunner-test-bucket/cassettes/run.cassette.zst",
+        "minio://rerunner-test-bucket/cassettes/run.jsonl",
         "gs://rerunner-test-bucket/cassettes/run.jsonl",
         "az://rerunner-container/cassettes/run.jsonl",
         "azure://rerunner-container/cassettes/run.zst",

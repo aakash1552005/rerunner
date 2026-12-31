@@ -1,6 +1,7 @@
 """Remote storage backend interface and implementations for Rerunner cassettes.
 
-Supports local filesystem, AWS S3 (`s3://`), and Google Cloud Storage (`gs://`).
+Supports local files, AWS S3 (`s3://`), Cloudflare R2 (`r2://`), MinIO (`minio://`),
+Google Cloud Storage (`gs://`), and Azure Blob Storage.
 """
 
 from __future__ import annotations
@@ -138,12 +139,15 @@ class S3StorageBackend(BaseStorageBackend):
     def __init__(self, s3_client: object | None = None) -> None:
         self._client = s3_client
 
+    def _client_options(self) -> dict[str, object]:
+        return {}
+
     def _get_client(self) -> object:
         if self._client is None:
             try:
                 import boto3  # type: ignore[import-untyped]
 
-                self._client = boto3.client("s3")
+                self._client = boto3.client("s3", **self._client_options())
             except ImportError as err:
                 raise StorageBackendError(
                     "boto3 is required for S3 remote cassette storage. "
@@ -206,6 +210,96 @@ class S3StorageBackend(BaseStorageBackend):
             raise StorageBackendError(
                 f"Failed to delete cassette at S3 URI '{uri}': {exc}"
             ) from exc
+
+
+class S3CompatibleStorageBackend(S3StorageBackend):
+    """S3-compatible storage preset with explicit endpoint and isolated credentials.
+
+    R2 and MinIO use the same object operations as S3, but never fall back to
+    the AWS endpoint or ambient AWS credentials if their own configuration is absent.
+    """
+
+    def __init__(self, scheme: Literal["r2", "minio"], s3_client: object | None = None) -> None:
+        super().__init__(s3_client)
+        self.scheme = scheme
+        self._env_prefix = f"RERUNNER_{scheme.upper()}"
+        self._endpoint: str | None = None
+
+    @property
+    def endpoint_url(self) -> str:
+        """Return the explicitly configured S3 API endpoint (without credentials)."""
+        if self._endpoint is None:
+            env_name = f"{self._env_prefix}_ENDPOINT_URL"
+            value = os.getenv(env_name, "").strip()
+            try:
+                parsed = urlparse(value)
+                # Explicitly access the port so malformed values also fail closed.
+                _ = parsed.port
+                valid = (
+                    parsed.scheme in {"http", "https"}
+                    and parsed.hostname is not None
+                    and parsed.username is None
+                    and parsed.password is None
+                    and parsed.path in {"", "/"}
+                    and not parsed.query
+                    and not parsed.fragment
+                )
+            except ValueError:
+                valid = False
+            if not valid:
+                raise StorageBackendError(
+                    f"{env_name} must be an explicit HTTP(S) S3 API endpoint without "
+                    "credentials, a path, query, or fragment."
+                )
+            self._endpoint = value.rstrip("/")
+        return self._endpoint
+
+    def _client_options(self) -> dict[str, object]:
+        endpoint = self.endpoint_url
+        access_key = os.getenv(f"{self._env_prefix}_ACCESS_KEY_ID")
+        secret_key = os.getenv(f"{self._env_prefix}_SECRET_ACCESS_KEY")
+        if not access_key or not secret_key:
+            raise StorageBackendError(
+                f"Set {self._env_prefix}_ACCESS_KEY_ID and "
+                f"{self._env_prefix}_SECRET_ACCESS_KEY for {self.scheme} storage."
+            )
+        from botocore.config import Config  # type: ignore[import-untyped]
+
+        region = (
+            "auto" if self.scheme == "r2" else os.getenv(f"{self._env_prefix}_REGION", "us-east-1")
+        )
+        options: dict[str, object] = {
+            "endpoint_url": endpoint,
+            "region_name": region,
+            "aws_access_key_id": access_key,
+            "aws_secret_access_key": secret_key,
+            "config": Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        }
+        token = os.getenv(f"{self._env_prefix}_SESSION_TOKEN")
+        if token:
+            options["aws_session_token"] = token
+        return options
+
+    def _parse_s3_uri(self, uri: str) -> tuple[str, str]:
+        try:
+            parsed = urlparse(uri)
+            valid = (
+                parsed.scheme == self.scheme
+                and parsed.hostname is not None
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.port is None
+                and bool(parsed.path.lstrip("/"))
+                and not parsed.query
+                and not parsed.fragment
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise StorageBackendError(
+                f"Invalid {self.scheme} URI format. Expected '{self.scheme}://bucket/key'."
+            )
+        return parsed.netloc, parsed.path.lstrip("/")
 
 
 class GCSStorageBackend(BaseStorageBackend):
@@ -391,8 +485,11 @@ class CachedRemoteBackend(BaseStorageBackend):
         self,
         remote: BaseStorageBackend,
         cache_dir: Path | None = None,
+        *,
+        namespace: str | None = None,
     ) -> None:
         self.remote = remote
+        self.namespace = namespace
         env_dir = os.getenv("RERUNNER_CACHE_DIR")
         self.cache_dir = (
             cache_dir
@@ -401,7 +498,9 @@ class CachedRemoteBackend(BaseStorageBackend):
         )
 
     def _cache_path(self, uri: str) -> Path:
-        digest = hashlib.sha256(uri.encode("utf-8")).hexdigest()
+        # S3-compatible buckets with the same name may belong to different endpoints.
+        cache_key = uri if self.namespace is None else f"{self.namespace}\0{uri}"
+        digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
         return self.cache_dir / f"{digest}.bin"
 
     def invalidate(self, uri: str) -> None:
@@ -474,6 +573,12 @@ def get_storage_backend(uri: str, *, use_cache: bool | None = None) -> BaseStora
     if uri.startswith("s3://"):
         backend: BaseStorageBackend = S3StorageBackend()
         return CachedRemoteBackend(backend) if cache_enabled else backend
+    if uri.startswith(("r2://", "minio://")):
+        scheme: Literal["r2", "minio"] = "r2" if uri.startswith("r2://") else "minio"
+        compatible = S3CompatibleStorageBackend(scheme)
+        if cache_enabled:
+            return CachedRemoteBackend(compatible, namespace=compatible.endpoint_url)
+        return compatible
     if uri.startswith("gs://"):
         backend = GCSStorageBackend()
         return CachedRemoteBackend(backend) if cache_enabled else backend
@@ -483,7 +588,7 @@ def get_storage_backend(uri: str, *, use_cache: bool | None = None) -> BaseStora
     return LocalStorageBackend()
 
 
-REMOTE_URI_PREFIXES = ("s3://", "gs://", "az://", "azure://")
+REMOTE_URI_PREFIXES = ("s3://", "r2://", "minio://", "gs://", "az://", "azure://")
 
 
 def is_remote_uri(uri: Path | str) -> bool:
