@@ -729,8 +729,9 @@ as --collect-only or --setup-only cannot silently prevent test execution.
 Other pytest project settings (including testpaths) are preserved. A
 temporary JUnit report distinguishes a passing result from no selected
 tests, all skipped results (including expected failures), and invalid
-reports. These outcomes are reported separately with elapsed time, and
-watching continues on the next change. Press Ctrl+C to stop. Tests that write watched
+reports. Reports containing DTDs or larger than 16 MiB are invalid.
+These outcomes are reported separately with elapsed time, and watching
+continues on the next change. Press Ctrl+C to stop. Tests that write watched
 files may trigger additional runs. Polling cannot detect transient edits
 that are already reverted when sampled. This command is not a sandbox:
 pytest collection and test code are trusted local code, and unwrapped I/O
