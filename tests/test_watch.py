@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
@@ -83,7 +83,7 @@ def test_resolution_fallback_and_explicit_target(tmp_path: Path) -> None:
     (tests / "test_a.py").touch()
     (tests / "b_test.py").touch()
     direct = {Path("tests/test_a.py"), Path("tests/b_test.py")}
-    assert _watch.test_targets(tmp_path, direct, []) == sorted(str(p) for p in direct)
+    assert _watch.test_targets(tmp_path, direct, []) == sorted(p.as_posix() for p in direct)
     for other in (
         "src/app.py",
         "cassettes/case.jsonl",
@@ -99,6 +99,64 @@ def test_resolution_fallback_and_explicit_target(tmp_path: Path) -> None:
         _watch.validate_test_targets(tmp_path, ["--rerunner-record"])
     with pytest.raises(ValueError, match="inside"):
         _watch.validate_test_targets(tmp_path, ["../other"])
+
+
+def test_portable_pytest_paths_with_windows_separators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_a.py").touch()
+    windows_path = PureWindowsPath("tests/test_a.py")
+
+    # Simulate a Path returned by Windows filesystem resolution without
+    # requiring a Windows host for this unit test.
+    class ResolvedWindowsPath:
+        def exists(self) -> bool:
+            return True
+
+        def relative_to(self, root: Path) -> PureWindowsPath:
+            return windows_path
+
+    monkeypatch.setattr(_watch, "local_path", lambda root, path: ResolvedWindowsPath())
+    assert _watch.validate_test_targets(tmp_path, ["tests/test_a.py::test_case"]) == [
+        "tests/test_a.py::test_case"
+    ]
+    assert _watch.test_targets(tmp_path, [cast(Path, windows_path)], []) == ["tests/test_a.py"]
+
+
+@pytest.mark.parametrize(
+    "payload,limit,expected",
+    [
+        (None, None, None),
+        (
+            "<testsuites><testsuite><testcase/><testcase><skipped/></testcase>"
+            "<testcase><failure/></testcase></testsuite></testsuites>",
+            None,
+            2,
+        ),
+        ("<testsuites><testsuite>", None, None),
+        ("<!DOCTYPE testsuite><testsuite><testcase/></testsuite>", None, None),
+        ("<testsuite><testcase/></testsuite>", 16, None),
+    ],
+)
+def test_child_report_rejects_invalid_or_oversized_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str | None,
+    limit: int | None,
+    expected: int | None,
+) -> None:
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        report_arg = next(arg for arg in args if arg.startswith("--junitxml="))
+        if payload is not None:
+            Path(report_arg.split("=", 1)[1]).write_text(payload, encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    if limit is not None:
+        monkeypatch.setattr(_watch, "_MAX_JUNIT_REPORT_BYTES", limit, raising=False)
+    assert _watch.run_replay_tests(tmp_path, []).non_skipped == expected
 
 
 def test_debounce_and_edit_during_child_run() -> None:
