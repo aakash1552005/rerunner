@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 import contextlib
+import math
 import os
 import re
 from collections.abc import Generator
@@ -18,6 +19,7 @@ from rerunner.transport import CassetteTransport
 
 if TYPE_CHECKING:
     import httpx
+    from rerunner.cassette import Cassette
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -48,14 +50,123 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Enforce sequential FIFO matching order for recorded HTTP interactions during replay",
     )
+    group.addoption(
+        "--rerunner-max-cost",
+        action="store",
+        type=float,
+        default=None,
+        help="Fail a test run if estimated recorded/replayed token cost (USD) exceeds this budget",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register custom markers."""
+    max_cost = config.getoption("--rerunner-max-cost", None)
+    if max_cost is not None and (not math.isfinite(max_cost) or max_cost < 0):
+        raise pytest.UsageError("--rerunner-max-cost must be a finite non-negative USD amount.")
     config.addinivalue_line(
         "markers",
-        "rerunner(cassette, mode='auto', auto_patch=True): Record or replay HTTP calls via Rerunner",
+        "rerunner(cassette, mode='auto', auto_patch=True, max_cost=None): Record or replay HTTP calls via Rerunner",
     )
+
+
+def _resolve_max_cost_budget(request: pytest.FixtureRequest) -> tuple[float | None, str]:
+    """Resolve effective max-cost USD budget, preferring marker override over CLI flag."""
+    marker = request.node.get_closest_marker("rerunner")
+    if marker and "max_cost" in marker.kwargs:
+        raw_budget = marker.kwargs["max_cost"]
+        source = "marker max_cost override"
+    else:
+        raw_budget = request.config.getoption("--rerunner-max-cost", None)
+        source = "--rerunner-max-cost"
+    if raw_budget is None:
+        return None, source
+    if isinstance(raw_budget, bool) or not isinstance(raw_budget, (int, float)):
+        raise pytest.UsageError(
+            f"Invalid {source}: expected a numeric USD value, got {raw_budget!r}."
+        )
+    budget = float(raw_budget)
+    if not math.isfinite(budget) or budget < 0:
+        raise pytest.UsageError(
+            f"Invalid {source}: must be a finite non-negative USD amount, got {raw_budget!r}."
+        )
+    return budget, source
+
+
+def _estimate_cassette_turns_cost(cassette: Cassette) -> tuple[float, list[dict[str, Any]]]:
+    """Estimate total USD cost and per-turn breakdown for HTTP turns in a cassette."""
+    from rerunner.cassette_ops import (
+        estimate_entry_cost_usd,
+        extract_detailed_tokens_from_body,
+        extract_model_from_bodies,
+    )
+
+    total_cost = 0.0
+    turns: list[dict[str, Any]] = []
+    for entry in cassette.entries:
+        if entry.entry_type != "http" or not entry.response:
+            continue
+        t_info = extract_detailed_tokens_from_body(entry.response.body)
+        cache_creation = t_info.get("cache_creation_input_tokens", 0)
+        cache_read = t_info.get("cache_read_input_tokens", 0)
+        if not (t_info["total"] or cache_creation or cache_read):
+            continue
+        req_body = entry.request.body if entry.request else ""
+        model_name = extract_model_from_bodies(req_body, entry.response.body) or "unknown"
+        step_cost = estimate_entry_cost_usd(
+            t_info["prompt"],
+            t_info["completion"],
+            t_info["total"],
+            model=None if model_name == "unknown" else model_name,
+            cache_creation_input_tokens=cache_creation,
+            cache_read_input_tokens=cache_read,
+        )
+        total_cost += step_cost
+        turns.append(
+            {
+                "step": entry.step,
+                "model": model_name,
+                "prompt": t_info["prompt"],
+                "completion": t_info["completion"],
+                "cache_creation": cache_creation,
+                "cache_read": cache_read,
+                "total": t_info["total"],
+                "cost_usd": step_cost,
+            }
+        )
+    return total_cost, turns
+
+
+def _enforce_max_cost_budget(
+    request: pytest.FixtureRequest,
+    cassette: Cassette,
+) -> None:
+    """Fail the current test when cassette token cost exceeds the configured budget."""
+    budget, source = _resolve_max_cost_budget(request)
+    if budget is None:
+        return
+    total_cost, turns = _estimate_cassette_turns_cost(cassette)
+    if total_cost <= budget:
+        return
+    top_turns = sorted(turns, key=lambda t: (-float(t["cost_usd"]), int(t["step"])))[:5]
+    lines = [
+        f"Rerunner token cost budget exceeded for {request.node.nodeid}: "
+        f"estimated ${total_cost:.6f} > limit ${budget:.6f} ({source}).",
+        "Highest-cost turns:",
+    ]
+    for turn in top_turns:
+        cache_parts: list[str] = []
+        if turn["cache_creation"]:
+            cache_parts.append(f"cache_write={turn['cache_creation']}")
+        if turn["cache_read"]:
+            cache_parts.append(f"cache_read={turn['cache_read']}")
+        cache_suffix = f", {', '.join(cache_parts)}" if cache_parts else ""
+        lines.append(
+            f"  - step {turn['step']}: model={turn['model']}, "
+            f"tokens={turn['total']} (in={turn['prompt']}, out={turn['completion']}{cache_suffix}), "
+            f"cost=${turn['cost_usd']:.6f}"
+        )
+    pytest.fail("\n".join(lines), pytrace=False)
 
 
 def default_cassette_path_for_node(node: pytest.Item) -> str:
@@ -134,13 +245,20 @@ def _rerunner_marker_autouse(
 
     cassette_path, mode_val, auto_patch = _resolve_pytest_cassette_and_mode(request)
     strict_order = bool(request.config.getoption("--rerunner-strict-order", False))
+    test_failed = False
     with Session(
         cassette_path=cassette_path,
         mode=mode_val,
         auto_patch=auto_patch,
         strict_order=strict_order,
-    ):
-        yield
+    ) as session:
+        try:
+            yield
+        except BaseException:
+            test_failed = True
+            raise
+    if not test_failed:
+        _enforce_max_cost_budget(request, session.cassette)
 
 
 @pytest.fixture
@@ -185,13 +303,20 @@ def rerunner_session(
 
     cassette_path, mode_val, auto_patch = _resolve_pytest_cassette_and_mode(request)
     strict_order = bool(request.config.getoption("--rerunner-strict-order", False))
+    test_failed = False
     with Session(
         cassette_path=cassette_path,
         mode=mode_val,
         auto_patch=auto_patch,
         strict_order=strict_order,
     ) as session:
-        yield session
+        try:
+            yield session
+        except BaseException:
+            test_failed = True
+            raise
+    if not test_failed:
+        _enforce_max_cost_budget(request, session.cassette)
 
 
 def merge_worker_shards(

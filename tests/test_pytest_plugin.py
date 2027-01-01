@@ -671,3 +671,176 @@ def test_merge_worker_shards_discovers_supported_formats_only(tmp_path: Path, su
     assert len(Cassette.load(tmp_path / f"session{suffix}", verify_integrity=True).entries) == 1
     assert unrelated.read_bytes() == unrelated_data
     assert unsupported.read_bytes() == b"unrelated archive"
+
+
+def _make_llm_usage_entry(
+    step: int,
+    *,
+    query: str,
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cache_creation: int = 0,
+    cache_read: int = 0,
+    secret_marker: str = "",
+) -> CassetteEntry:
+    req_body = json.dumps({"model": model, "messages": [{"role": "user", "content": query}]})
+    usage: dict[str, Any] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens + cache_creation + cache_read,
+    }
+    if cache_creation:
+        usage["cache_creation_input_tokens"] = cache_creation
+    if cache_read:
+        usage["cache_read_input_tokens"] = cache_read
+    resp_body = json.dumps(
+        {
+            "model": model,
+            "choices": [{"message": {"role": "assistant", "content": secret_marker or "ok"}}],
+            "usage": usage,
+        }
+    )
+    url = "https://api.example.com/v1/chat/completions"
+    return CassetteEntry(
+        step=step,
+        entry_type="http",
+        request=RecordedRequest(
+            method="POST",
+            url=url,
+            headers={"content-type": "application/json"},
+            body=req_body,
+            request_key=compute_request_key("POST", url, req_body),
+        ),
+        response=RecordedResponse(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            body=resp_body,
+        ),
+    )
+
+
+def test_pytest_help_exposes_max_cost_flag(pytester: pytest.Pytester) -> None:
+    result = pytester.runpytest("--help")
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(["*--rerunner-max-cost*"])
+
+
+def test_max_cost_passes_under_budget_and_fails_over_budget_with_breakdown(
+    pytester: pytest.Pytester,
+) -> None:
+    cassette_path = pytester.path / "cost_budget.jsonl"
+    # claude-3-5-sonnet: $3/1M input, $15/1M output; cache write 1.25x, cache read 0.10x
+    cheap_turn = _make_llm_usage_entry(
+        1,
+        query="cheap",
+        model="gpt-4o-mini",
+        prompt_tokens=1000,
+        completion_tokens=500,
+        secret_marker="TOP_SECRET_REPLY_BODY_DO_NOT_LEAK",
+    )
+    expensive_turn = _make_llm_usage_entry(
+        2,
+        query="expensive",
+        model="claude-3-5-sonnet",
+        prompt_tokens=10000,
+        completion_tokens=2000,
+        cache_creation=4000,
+        cache_read=10000,
+        secret_marker="ANOTHER_SECRET_BODY",
+    )
+    _write_http_cassette(cassette_path, [cheap_turn, expensive_turn])
+
+    pytester.makepyfile(
+        f"""
+        import httpx
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay")
+        def test_budget():
+            httpx.post(
+                "https://api.example.com/v1/chat/completions",
+                json={{"model": "gpt-4o-mini", "messages": [{{"role": "user", "content": "cheap"}}]}},
+            )
+            httpx.post(
+                "https://api.example.com/v1/chat/completions",
+                json={{"model": "claude-3-5-sonnet", "messages": [{{"role": "user", "content": "expensive"}}]}},
+            )
+        """
+    )
+
+    assert pytester.runpytest("--rerunner-max-cost=0.10").ret == 0
+
+    over = pytester.runpytest("--rerunner-max-cost=0.05")
+    assert over.ret != 0
+    output = over.stdout.str() + over.stderr.str()
+    assert "Rerunner token cost budget exceeded for" in output
+    assert "Highest-cost turns:" in output
+    assert "step 2: model=claude-3-5-sonnet" in output
+    assert "cache_write=4000" in output
+    assert "cache_read=10000" in output
+    assert output.index("step 2:") < output.index("step 1:")
+    assert "TOP_SECRET_REPLY_BODY_DO_NOT_LEAK" not in output
+    assert "ANOTHER_SECRET_BODY" not in output
+
+
+def test_max_cost_marker_override_and_standalone_session(pytester: pytest.Pytester) -> None:
+    cassette_path = pytester.path / "override.jsonl"
+    expensive_turn = _make_llm_usage_entry(
+        1,
+        query="big",
+        model="claude-3-5-sonnet",
+        prompt_tokens=20000,
+        completion_tokens=4000,
+    )
+    _write_http_cassette(cassette_path, [expensive_turn])
+
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay", max_cost=0.50)
+        def test_marker_raises_budget():
+            pass
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay", max_cost=0.01)
+        def test_marker_lowers_budget():
+            pass
+
+        @pytest.mark.rerunner(cassette={str(cassette_path)!r}, mode="replay", max_cost=None)
+        def test_marker_disables_budget():
+            pass
+        """
+    )
+
+    res = pytester.runpytest("--rerunner-max-cost=0.02")
+    assert res.ret != 0
+    res.assert_outcomes(passed=3, errors=1)
+    assert "ERROR at teardown of test_marker_lowers_budget" in (res.stdout.str() + res.stderr.str())
+    assert "marker max_cost override" in (res.stdout.str() + res.stderr.str())
+
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        def test_standalone_session_budget(rerunner_session):
+            from rerunner.cassette import Cassette
+            loaded = Cassette.load({str(cassette_path)!r})
+            rerunner_session.cassette.entries.extend(loaded.entries)
+            assert rerunner_session.mode == "record"
+        """
+    )
+    sess_res = pytester.runpytest(
+        "--rerunner-max-cost=0.01", "-k", "test_standalone_session_budget"
+    )
+    assert sess_res.ret != 0
+    assert "Rerunner token cost budget exceeded" in (sess_res.stdout.str() + sess_res.stderr.str())
+
+
+@pytest.mark.parametrize("bad_value", ["-0.01", "nan", "inf"])
+def test_max_cost_rejects_invalid_budget(pytester: pytest.Pytester, bad_value: str) -> None:
+    res = pytester.runpytest(f"--rerunner-max-cost={bad_value}")
+    assert res.ret != 0
+    assert "--rerunner-max-cost must be a finite non-negative USD amount" in (
+        res.stdout.str() + res.stderr.str()
+    )
