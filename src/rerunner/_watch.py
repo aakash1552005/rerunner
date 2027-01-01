@@ -5,19 +5,22 @@ from __future__ import annotations
 import math
 import os
 import stat
-import subprocess
+import subprocess  # nosec B404 -- explicit shell-free pytest child, not arbitrary commands
 import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from xml.etree import ElementTree
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 
 from rerunner.storage import is_supported_cassette_extension
 
 Snapshot = dict[Path, tuple[int, int, int]]
 _MAX_SCAN_ENTRIES = 100_000
+_MAX_JUNIT_REPORT_BYTES = 16 * 1024 * 1024
 _IGNORED_DIRS = frozenset(
     {
         ".git",
@@ -102,7 +105,7 @@ def validate_test_targets(root: Path, targets: Iterable[str]) -> list[str]:
         local = local_path(root, Path(path))
         if not local.exists():
             raise ValueError(f"Test target does not exist: {path}")
-        normalized = str(local.relative_to(root))
+        normalized = local.relative_to(root).as_posix()
         validated.append(normalized + (separator + node if separator else ""))
     return validated
 
@@ -121,7 +124,7 @@ def test_targets(root: Path, changed: Iterable[Path], explicit: Sequence[str]) -
         and not (root / p).is_symlink()
         for p in paths
     ):
-        return sorted(str(p) for p in paths)
+        return sorted(p.as_posix() for p in paths)
     return []
 
 
@@ -130,6 +133,19 @@ class ReplayResult:
     exit_code: int
     elapsed: float
     non_skipped: int | None
+
+
+def _read_report_non_skipped(report_path: Path) -> int | None:
+    """Read a bounded child-generated JUnit report, rejecting unsafe XML."""
+    try:
+        with report_path.open("rb") as report:
+            payload = report.read(_MAX_JUNIT_REPORT_BYTES + 1)
+        if len(payload) > _MAX_JUNIT_REPORT_BYTES:
+            return None
+        cases = ElementTree.fromstring(payload, forbid_dtd=True).findall(".//testcase")
+        return sum(case.find("skipped") is None for case in cases)
+    except (OSError, DefusedXmlException, ElementTree.ParseError):
+        return None
 
 
 def run_replay_tests(root: Path, targets: Sequence[str]) -> ReplayResult:
@@ -156,12 +172,10 @@ def run_replay_tests(root: Path, targets: Sequence[str]) -> ReplayResult:
         ]
         if targets:
             command.extend(["--", *targets])
-        result = subprocess.run(command, cwd=root, env=env, check=False, shell=False)
-        try:
-            cases = ElementTree.parse(report_path).findall(".//testcase")
-            non_skipped = sum(case.find("skipped") is None for case in cases)
-        except (OSError, ElementTree.ParseError):
-            non_skipped = None
+        # Fixed interpreter/module/options; validated local targets follow "--"
+        # as separate argv entries. Pytest itself runs trusted local test code.
+        result = subprocess.run(command, cwd=root, env=env, check=False, shell=False)  # nosec B603
+        non_skipped = _read_report_non_skipped(report_path)
     return ReplayResult(result.returncode, time.monotonic() - started, non_skipped)
 
 
