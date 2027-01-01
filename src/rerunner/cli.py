@@ -46,7 +46,7 @@ from rerunner.reports import (
     export_trace_html_report,
     generate_savings_markdown,
 )
-from rerunner.setup_wizard import configure_clients
+from rerunner.setup_wizard import configure_clients, scaffold_ci
 
 _extract_detailed_tokens_from_body = extract_detailed_tokens_from_body
 _extract_tokens_from_body = extract_tokens_from_body
@@ -1679,6 +1679,25 @@ def proxy(
 def mcp() -> None:
     """Start Rerunner's zero-dependency stdio MCP (Model Context Protocol) server."""
     serve_stdio()
+
+
+@app.command()
+def init(
+    ci: bool = typer.Option(False, "--ci", help="Create a GitHub Actions replay scaffold."),
+    force: bool = typer.Option(
+        False, "--force", help="Replace existing workflow and config files."
+    ),
+) -> None:
+    """Initialize opt-in project files for offline replay CI."""
+    if not ci:
+        raise typer.BadParameter("Specify --ci to generate the replay scaffold.")
+    try:
+        results = scaffold_ci(Path.cwd(), force=force)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"CI scaffold error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    for path, status in results.items():
+        typer.echo(f"{status}: {path}")
 
 
 @app.command()
