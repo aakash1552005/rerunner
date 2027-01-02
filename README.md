@@ -492,6 +492,60 @@ See [the booking handoff example](examples/06_openai_agents_sdk.py) for a
 two-agent workflow. The test suite exercises both HTTP APIs with real SDK
 handoffs and tool execution against synthetic, network-free responses.
 
+#### PydanticAI: structured output and function-tool replay
+
+The optional OpenAI Chat integration is tested with
+`pydantic-ai-slim[openai]==2.85.0` and `openai==3.77.0`.
+These versions retain the legacy HTTPX compatibility path (deprecated in
+PydanticAI 2.x, planned removal in 3.x). The adapter rejects other versions
+before creating a session; broader SDK compatibility is not established.
+
+```sh
+pip install rerunner 'pydantic-ai-slim[openai]==2.85.0' 'openai==3.77.0'
+export PYDANTIC_AI_NO_VERSION_CHECK=1
+```
+
+```python
+from pydantic import BaseModel
+from pydantic_ai import Agent
+from rerunner.integrations import pydantic_ai_session
+from rerunner.side_effects import record_tool
+
+
+class Booking(BaseModel):
+    reference: str
+    status: str
+
+
+@record_tool
+async def lookup_booking(reference: str) -> str:
+    """Read the booking status."""
+    return "confirmed"  # Replace with your application's lookup.
+
+
+# First use mode="record" with OPENAI_API_KEY to create a cassette.
+async with pydantic_ai_session("booking.jsonl", model_name="gpt-4.1-mini", mode="replay") as model:
+    agent = Agent(model, output_type=Booking, tools=[lookup_booking])
+    result = await agent.run("Check booking DEMO-123")
+```
+
+The scoped model and explicitly decorated function tools share one cassette.
+The SDK performs normal tool orchestration and output validation, while
+replay supplies recorded HTTP responses and tool results without repeating
+decorated I/O. Replay does not require an API key. Missing recorded requests
+or tool executions fail closed. Keep all runs using the model inside the
+context, and use serializable tool arguments and results.
+
+Before starting your process, opt out of the SDK's independent update check
+with `PYDANTIC_AI_NO_VERSION_CHECK=1` (or `DO_NOT_TRACK=1`); replay rejects
+a missing opt-out and remote cassette URIs; use a local cassette file for
+offline replay. It never changes process-wide settings. Do not enable
+external instrumentation, telemetry exporters, unwrapped I/O tools,
+custom model instances, or other out-of-band network calls in an offline
+run: this adapter is not a sandbox and does not intercept those paths.
+No Responses API, streaming, or non-OpenAI providers are claimed here.
+Scrub recorded cassettes before sharing them externally.
+
 #### LlamaIndex query engines, retrievers, and agents
 
 The workflow wrappers support **llama-index-core 0.14.26** (the range
