@@ -287,9 +287,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         try:
             from rerunner.cassette import Cassette
             from rerunner.cassette_ops import (
-                estimate_entry_cost_usd,
-                extract_detailed_tokens_from_body,
-                extract_model_from_bodies,
+                estimated_http_latency_seconds,
+                recorded_http_metrics,
             )
             from rerunner.reports import generate_savings_markdown
 
@@ -329,43 +328,24 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
                     c = Cassette.load(path, verify_integrity=False)
                     total_steps += len(c.entries)
                     for entry in c.entries:
-                        if entry.entry_type == "http" and entry.response:
+                        if entry.entry_type == "http" and entry.request and entry.response:
                             total_http += 1
-                            t_info = extract_detailed_tokens_from_body(entry.response.body)
-                            req_body = entry.request.body if entry.request else ""
-                            model_name = extract_model_from_bodies(req_body, entry.response.body)
-                            cache_creation = t_info.get("cache_creation_input_tokens", 0)
-                            cache_read = t_info.get("cache_read_input_tokens", 0)
-                            if t_info["total"] or cache_creation or cache_read:
-                                total_tokens += t_info["total"]
-                                prompt_tokens += t_info["prompt"]
-                                completion_tokens += t_info["completion"]
-                                cache_creation_tokens += cache_creation
-                                cache_read_tokens += cache_read
-                                step_cost = estimate_entry_cost_usd(
-                                    t_info["prompt"],
-                                    t_info["completion"],
-                                    t_info["total"],
-                                    model=model_name,
-                                    cache_creation_input_tokens=cache_creation,
-                                    cache_read_input_tokens=cache_read,
-                                )
-                                estimated_cost_usd += step_cost
-                                model_key = model_name or "unknown"
-                                bucket = by_model.setdefault(
-                                    model_key,
-                                    {"calls": 0, "tokens": 0, "estimated_cost_usd": 0.0},
-                                )
-                                bucket["calls"] += 1
-                                bucket["tokens"] += t_info["total"]
-                                bucket["estimated_cost_usd"] = round(
-                                    float(bucket["estimated_cost_usd"]) + step_cost, 6
-                                )
-                            total_latency_ms += (
-                                sum(entry.response.chunk_delays_ms)
-                                if entry.response.chunk_delays_ms
-                                else 1800.0
+                            model_name, t_info, step_cost = recorded_http_metrics(entry)
+                            total_tokens += t_info["total"]
+                            prompt_tokens += t_info["prompt"]
+                            completion_tokens += t_info["completion"]
+                            cache_creation_tokens += t_info["cache_creation_input_tokens"]
+                            cache_read_tokens += t_info["cache_read_input_tokens"]
+                            estimated_cost_usd += step_cost
+                            bucket = by_model.setdefault(
+                                model_name, {"calls": 0, "tokens": 0, "estimated_cost_usd": 0.0}
                             )
+                            bucket["calls"] += 1
+                            bucket["tokens"] += t_info["total"]
+                            bucket["estimated_cost_usd"] = round(
+                                float(bucket["estimated_cost_usd"]) + step_cost, 6
+                            )
+                            total_latency_ms += estimated_http_latency_seconds(entry) * 1000
                         elif entry.entry_type in ("side_effect", "tool"):
                             total_tools += 1
                 except Exception:  # nosec B112

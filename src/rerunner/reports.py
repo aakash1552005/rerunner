@@ -22,6 +22,8 @@ from rerunner.cassette_ops import (
     estimate_entry_cost_usd,
     extract_detailed_tokens_from_body,
     extract_model_from_bodies,
+    estimated_http_latency_seconds,
+    recorded_http_metrics,
     verify_cassette_report,
 )
 from rerunner.config import find_pyproject
@@ -175,7 +177,7 @@ def _summarize(entries: Iterable[CassetteEntry], cassette_path: Path | str) -> d
     all_latencies: list[float] = []
     total_chars = http_steps = side_effect_steps = 0
     prompt_tokens = completion_tokens = total_tokens = 0
-    cost = 0.0
+    cost = estimated_latency = 0.0
     for entry in entries:
         steps += 1
         error = (entry.side_effect_exception or "").lower()
@@ -192,17 +194,9 @@ def _summarize(entries: Iterable[CassetteEntry], cassette_path: Path | str) -> d
         if entry.entry_type == "http" and entry.request and entry.response:
             http_steps += 1
             total_chars += len(entry.request.body) + len(entry.response.body)
-            usage = extract_detailed_tokens_from_body(entry.response.body)
-            model = extract_model_from_bodies(entry.request.body, entry.response.body) or "unknown"
+            model, usage, entry_cost = recorded_http_metrics(entry)
             provider = _provider(entry.request.url)
-            entry_cost = estimate_entry_cost_usd(
-                usage["prompt"],
-                usage["completion"],
-                usage["total"],
-                model=model,
-                cache_creation_input_tokens=usage["cache_creation_input_tokens"],
-                cache_read_input_tokens=usage["cache_read_input_tokens"],
-            )
+            estimated_latency += estimated_http_latency_seconds(entry)
             # Retain the original model-only rows for JSON and CSV consumers.
             empty = {
                 "model": model,
@@ -270,7 +264,7 @@ def _summarize(entries: Iterable[CassetteEntry], cassette_path: Path | str) -> d
         "models": sorted(models.values(), key=lambda row: (-row["calls"], row["model"])),
         "estimated_tokens_saved": estimated_tokens,
         "estimated_cost_saved_usd": round((estimated_tokens / 1_000_000) * 10.0, 4),
-        "estimated_time_saved_seconds": round(http_steps * 1.8, 2),
+        "estimated_time_saved_seconds": round(estimated_latency, 2),
     }
 
 
