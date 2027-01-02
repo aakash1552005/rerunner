@@ -13,8 +13,10 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 from rerunner.cassette import Cassette
 from rerunner.cassette_ops import (
+    _diff_loaded_cassettes_report,
     diff_cassettes_report,
     estimate_entry_cost_usd,
     extract_detailed_tokens_from_body,
@@ -37,6 +39,7 @@ from rerunner.integrity import (
 )
 from rerunner.load_gen import MAX_CONCURRENCY, generate_load
 from rerunner.mcp_server import serve_stdio
+from rerunner.models import CassetteEntry
 from rerunner.proxy_server import RerunnerProxyServer
 from rerunner.reports import (
     collect_stats,
@@ -279,6 +282,177 @@ def _verify_single_cassette(cassette_path: Path, strict_security: bool) -> None:
     console.print("[bold green]✔ Cassette verified successfully! Ready for Git commit.[/]")
 
 
+_DIFF_PREVIEW_LIMIT = 4000
+
+
+def _diff_entry_details(entry: CassetteEntry | None) -> tuple[str, str, str, int | None]:
+    """Return the display target, input, output, and recorded token count."""
+    if entry is None:
+        return "<Missing>", "<Missing>", "<Missing>", None
+
+    info = extract_entry_info(entry)
+    target = f"{info['target']} [{info['status']}]"
+    input_text = output_text = "<Not recorded>"
+    if entry.entry_type == "http":
+        if entry.request is not None:
+            input_text = entry.request.body
+        if entry.response is not None:
+            response = entry.response
+            output_text = response.body
+            if response.chunks:
+                chunks = "".join(response.chunks)
+                if not output_text:
+                    output_text = chunks
+                elif chunks != output_text:
+                    output_text += "\nRecorded chunks:\n" + chunks
+    elif entry.entry_type in ("side_effect", "tool"):
+        input_text = json.dumps(
+            {"args": entry.side_effect_args, "kwargs": entry.side_effect_kwargs},
+            indent=2,
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        output_text = json.dumps(
+            {"result": entry.side_effect_result, "exception": entry.side_effect_exception},
+            indent=2,
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    tokens = info["tokens"]
+    return target, input_text, output_text, tokens if isinstance(tokens, int) else None
+
+
+def _diff_display_text(value: str) -> str:
+    """Make non-printable characters visible without changing the compared value."""
+    return "".join(
+        char
+        if char.isprintable() or char in "\n\t"
+        else char.encode("unicode_escape").decode("ascii")
+        for char in value
+    )
+
+
+def _diff_preview(value: str) -> str:
+    if len(value) > _DIFF_PREVIEW_LIMIT:
+        return _diff_display_text(value[:_DIFF_PREVIEW_LIMIT]) + "\n... (preview truncated)"
+    return _diff_display_text(value) if value else "<Empty>"
+
+
+def _diff_interactive() -> bool:
+    return console.is_terminal and sys.stdin.isatty()
+
+
+def _render_diff_step(c1: Cassette, c2: Cassette, report: dict[str, Any], index: int) -> None:
+    total = len(report["steps"])
+    entry_a = c1.entries[index] if index < len(c1.entries) else None
+    entry_b = c2.entries[index] if index < len(c2.entries) else None
+    target_a, input_a, output_a, tokens_a = _diff_entry_details(entry_a)
+    target_b, input_b, output_b, tokens_b = _diff_entry_details(entry_b)
+    metadata = report["steps"][index]
+
+    console.print(Text(f"Cassette Diff Viewer — Step {index + 1} / {total}", style="bold cyan"))
+    if metadata["drift"]:
+        console.print(
+            Text(
+                "Structural drift: " + _diff_display_text(", ".join(metadata["reasons"])),
+                style="yellow",
+            )
+        )
+    else:
+        console.print(Text("No structural drift at this step", style="green"))
+
+    fields = [
+        ("Target", target_a, target_b),
+        ("Input", input_a, input_b),
+        ("Output", output_a, output_b),
+        (
+            "Recorded tokens",
+            str(tokens_a) if tokens_a is not None else "<Not recorded>",
+            str(tokens_b) if tokens_b is not None else "<Not recorded>",
+        ),
+    ]
+    name_a = _diff_display_text(c1.path.name)
+    name_b = _diff_display_text(c2.path.name)
+    headings = (Text(f"A: {name_a}"), Text(f"B: {name_b}"))
+    if console.width >= 60:
+        table = Table(expand=True)
+        table.add_column("Field", width=16)
+        table.add_column(headings[0], ratio=1)
+        table.add_column(headings[1], ratio=1)
+        for field, a, b in fields:
+            changed = a != b
+            table.add_row(
+                Text(
+                    f"{field} changed" if changed else field, style="bold yellow" if changed else ""
+                ),
+                Text(_diff_preview(a), style="red" if changed else ""),
+                Text(_diff_preview(b), style="green" if changed else ""),
+            )
+        console.print(table)
+    else:
+        for field, a, b in fields:
+            changed = a != b
+            console.print(
+                Text(
+                    f"{field} changed" if changed else field, style="bold yellow" if changed else ""
+                )
+            )
+            console.print(Text(f"A ({name_a}): {_diff_preview(a)}", style="red" if changed else ""))
+            console.print(
+                Text(f"B ({name_b}): {_diff_preview(b)}", style="green" if changed else "")
+            )
+
+    console.print(
+        Text(
+            f"Step token delta: {(tokens_b or 0) - (tokens_a or 0):+,} | "
+            f"Total token delta: {report['token_delta']:+,} (recorded usage only)"
+        )
+    )
+
+
+def _run_diff_view(c1: Cassette, c2: Cassette, report: dict[str, Any], step: int | None) -> None:
+    total = len(report["steps"])
+    if not total:
+        if step is not None:
+            raise typer.BadParameter("Both cassettes have no recorded steps.", param_hint="--step")
+        console.print(Text("Cassette Diff Viewer — Both cassettes have no recorded steps"))
+        console.print(Text(f"Total token delta: {report['token_delta']:+,} (recorded usage only)"))
+        return
+    if step is not None and step > total:
+        raise typer.BadParameter(
+            f"Expected a recorded step from 1 to {total}.", param_hint="--step"
+        )
+
+    index = (step or 1) - 1
+    _render_diff_step(c1, c2, report, index)
+    if not _diff_interactive():
+        if total > 1:
+            console.print("Use --step N to view another recorded step.")
+        return
+
+    while True:
+        try:
+            choice = console.input("Next (n), Previous (p), Quit (q): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if choice == "q":
+            return
+        if choice == "n":
+            if index == total - 1:
+                console.print("Already at last step.")
+                continue
+            index += 1
+        elif choice == "p":
+            if index == 0:
+                console.print("Already at first step.")
+                continue
+            index -= 1
+        else:
+            console.print("Enter n, p, or q.")
+            continue
+        _render_diff_step(c1, c2, report, index)
+
+
 @app.command()
 def diff(
     cassette_a: Path = typer.Argument(..., help="First cassette file"),
@@ -288,13 +462,37 @@ def diff(
         "--fail-on-drift",
         help="Exit with code 1 if structural drift is detected between the cassettes.",
     ),
+    tui: bool = typer.Option(False, "--tui", help="Browse a side-by-side cassette comparison."),
+    step: int | None = typer.Option(
+        None, "--step", min=1, help="Initial one-based step for --tui."
+    ),
 ) -> None:
     """Compare cassettes and highlight added steps in green and removed steps in red."""
+    if step is not None and not tui:
+        raise typer.BadParameter("--step requires --tui.", param_hint="--step")
     try:
-        report = diff_cassettes_report(cassette_a, cassette_b)
+        if tui:
+            c1 = Cassette.load(cassette_a, verify_integrity=False)
+            c2 = Cassette.load(cassette_b, verify_integrity=False)
+            report = _diff_loaded_cassettes_report(c1, c2)
+        else:
+            report = diff_cassettes_report(cassette_a, cassette_b)
     except Exception as exc:
-        console.print(f"[bold red]Error loading cassettes for comparison:[/] {exc}")
+        if tui:
+            console.print(
+                Text(
+                    f"Error loading cassettes for comparison: {_diff_display_text(str(exc))}",
+                    style="bold red",
+                )
+            )
+        else:
+            console.print(f"[bold red]Error loading cassettes for comparison:[/] {exc}")
         raise typer.Exit(code=1) from exc
+
+    if tui:
+        _run_diff_view(c1, c2, report, step)
+        _finish_diff(report["has_drift"], fail_on_drift)
+        return
 
     table = Table(title="Cassette Comparison Diff", show_header=True, header_style="bold cyan")
     table.add_column("Step", width=6)
@@ -336,7 +534,10 @@ def diff(
         border_style="cyan" if not has_drift else "red",
     )
     console.print(summary_panel)
+    _finish_diff(has_drift, fail_on_drift)
 
+
+def _finish_diff(has_drift: bool, fail_on_drift: bool) -> None:
     if has_drift:
         if fail_on_drift:
             console.print("[bold red]❌ Structural drift detected between cassettes![/]")

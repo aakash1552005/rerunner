@@ -472,7 +472,11 @@ def diff_cassettes_report(cassette_a: Path | str, cassette_b: Path | str) -> dic
     """Compare two cassettes step-by-step and return structured drift telemetry."""
     c1 = Cassette.load(cassette_a, verify_integrity=False)
     c2 = Cassette.load(cassette_b, verify_integrity=False)
+    return _diff_loaded_cassettes_report(c1, c2)
 
+
+def _diff_loaded_cassettes_report(c1: Cassette, c2: Cassette) -> dict[str, Any]:
+    """Compare loaded cassettes without re-reading them for a detailed view."""
     max_len = max(len(c1.entries), len(c2.entries))
     has_drift = False
     tokens_a = 0
@@ -563,8 +567,8 @@ def diff_cassettes_report(cassette_a: Path | str, cassette_b: Path | str) -> dic
         )
 
     return {
-        "cassette_a": str(cassette_a),
-        "cassette_b": str(cassette_b),
+        "cassette_a": c1.uri,
+        "cassette_b": c2.uri,
         "steps_a": len(c1.entries),
         "steps_b": len(c2.entries),
         "tokens_a": tokens_a,
