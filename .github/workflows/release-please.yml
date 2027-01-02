@@ -4,15 +4,16 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   release-please:
     name: Release Please
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -25,12 +26,28 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   publish-to-pypi:
+    name: Dispatch Publish to PyPI
     needs: [release-please]
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
+      actions: write
       contents: read
-      id-token: write
-    uses: ./.github/workflows/release.yml
-    with:
-      ref: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      # Dispatch release.yml as its own top-level workflow rather than workflow_call
+      # so Sigstore's OIDC Build Config URI matches PyPI's release.yml Trusted Publisher.
+      - name: Trigger Publish to PyPI workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "Missing tag_name output from release-please" >&2
+            exit 1
+          fi
+          gh workflow run release.yml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f ref="${RELEASE_TAG}"
 
