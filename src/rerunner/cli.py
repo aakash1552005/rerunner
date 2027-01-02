@@ -676,6 +676,25 @@ def export_otel(
         sys.exit(1)
 
 
+@app.command(name="export-metrics")
+def export_metrics(
+    cassette_path: Path = typer.Argument(..., help="Path to one local cassette file"),
+    output_path: Path = typer.Option(..., "--output", "-o", help="New SQLite destination path"),
+) -> None:
+    """Export recorded metrics without modifying the cassette or an existing database."""
+    from rerunner.metrics_exporter import export_cassette_metrics
+
+    try:
+        export_cassette_metrics(cassette_path, output_path)
+    except Exception as exc:
+        # Parser errors may include recorded request or response data.
+        typer.echo(
+            "Metrics export failed: check the input and choose a new writable output.", err=True
+        )
+        raise typer.Exit(code=1) from exc
+    typer.echo("Metrics exported successfully.")
+
+
 @app.command(name="export-eval")
 def export_eval(
     cassette_path: Path = typer.Argument(..., help="Path to the .jsonl cassette file"),

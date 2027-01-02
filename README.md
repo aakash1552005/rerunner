@@ -171,6 +171,11 @@ The demo runs a 4-step support agent (HTTP `429` retry + `200` completion + `@si
 ## 🔍 Scope & Limitations
 
 * **Transport Layer**: Rerunner intercepts `httpx.BaseTransport` and `httpx.AsyncBaseTransport`. This covers the official Python SDKs for Anthropic Claude, OpenAI, and Google GenAI.
+The patched `aiohttp` response supports lazy streaming byte reads, async line iteration,
+`readline()`, `iter_chunked()`, and `iter_any()`. These methods consume one shared
+stream. `iter_chunks()` returns decoded bytes with a false HTTP-chunk-boundary
+flag because HTTPX does not expose the original wire boundaries.
+
 * **Other HTTP Libraries**: SDKs that rely exclusively on standard library `urllib`, `requests`, or raw gRPC (such as AWS Bedrock via `boto3` or Vertex AI gRPC channels) require configuring custom HTTPX client wrappers or transport bridges.
 
 ---
@@ -932,6 +937,37 @@ including unsuccessful responses without a model field.
   responses and recorded timeout exceptions. A `stream_aborts` event requires
   an explicit terminal stream fault. These counters can overlap.
 - `storage.compression_ratio` divides total uncompressed bytes by total bytes on disk.
+
+### SQLite metrics export
+
+```bash
+rerunner export-metrics session.jsonl -o session.metrics.sqlite3
+sqlite3 session.metrics.sqlite3 "SELECT entry_type, COUNT(*), SUM(total_tokens) FROM steps GROUP BY entry_type;"
+```
+
+Export one existing local cassette (including gzip or Zstandard) into a **new**
+SQLite database. The cassette remains unchanged; the database is for offline
+analysis, not replay storage. Existing output paths and symlink inputs are
+rejected. The destination filesystem must support hard links; an unsupported
+filesystem fails without publishing a partial output. The source uses the same streaming reader as `stats`, not a separate
+integrity verification; use `rerunner verify` when needed.
+
+Schema version 1 is recorded in `PRAGMA user_version` and the single-row
+`session` table (`id`, `schema_version`, `created_at` in epoch seconds and
+the recorded `sanitized` flag; missing metadata is NULL). The `steps` table holds a one-based `ordinal`
+in file order, recorded `step`, `entry_type`, `http_call` (a complete request
+and response), `http_status_code`, and prompt, completion, total, cache
+creation/read and reasoning token counts. `http_latency_ms` is the sum of
+recorded chunk delays when positive (the same samples as `stats`), not an
+estimated live duration. `tool_duration_ns` is a distinct measured duration
+on tool or side-effect entries. Missing evidence is SQL NULL; if the usage
+parser yields only zero counts, all token fields are NULL. Use
+`COALESCE(SUM(total_tokens), 0)` for parity with the stats total.
+
+The export deliberately excludes raw headers, URLs, bodies, credentials,
+agent IDs, model names, tool names, exception text and hashes. Recorded
+numeric measurements and timestamps may still be sensitive; review the
+database before sharing. No network is needed.
 
 ### Observed OpenTelemetry data
 

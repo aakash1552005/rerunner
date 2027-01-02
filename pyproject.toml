@@ -210,7 +210,7 @@ type = "layers"
 layers = [
     "rerunner.cli | rerunner.pytest_plugin",
     "rerunner.load_gen | rerunner.fuzz | rerunner.chaos",
-    "rerunner.mcp_server | rerunner.setup_wizard | rerunner.proxy_server | rerunner.integrations | rerunner.eval_exporter | rerunner.otel | rerunner.reports",
+    "rerunner.mcp_server | rerunner.setup_wizard | rerunner.proxy_server | rerunner.integrations | rerunner.eval_exporter | rerunner.otel | rerunner.reports | rerunner.metrics_exporter",
     "rerunner.session",
     "rerunner.transport | rerunner.async_transport | rerunner.patcher",
     "rerunner.patchers",

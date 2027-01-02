@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 import json as json_mod
 from typing import Any
 from urllib.parse import urlencode
@@ -21,30 +21,96 @@ def _encode_basic_auth(login: str, password: str) -> str:
 
 
 class _ReplayedStreamReader:
-    """Minimal aiohttp-like StreamReader supporting streaming chunked reads."""
+    """Consume replayed bytes lazily, sharing one cursor across aiohttp read APIs."""
 
     def __init__(self, httpx_resp: httpx.Response) -> None:
-        self._resp = httpx_resp
-        self._cached: bytes | None = None
+        self._iterator = httpx_resp.aiter_bytes()
+        self._buffer = bytearray()
+        self._eof = False
+        self._error: Exception | None = None
+        # Buffered HTTPX responses already know the full body; no I/O occurs here.
+        # Preserve immediate EOF visibility after consuming their remaining bytes.
+        try:
+            self._buffer.extend(httpx_resp.content)
+        except httpx.ResponseNotRead:
+            pass
+        else:
+            self._eof = True
+
+    def _raise_if_failed(self) -> None:
+        if self._error is not None:
+            raise self._error
+
+    async def _fill(self) -> None:
+        self._raise_if_failed()
+        while not self._buffer and not self._eof:
+            try:
+                self._buffer.extend(await anext(self._iterator))
+            except StopAsyncIteration:
+                self._eof = True
+            except Exception as exc:
+                # The iterator may close after a recorded fault. Preserve the
+                # failure instead of presenting clean EOF on the next read.
+                self._error = exc
+                raise
+
+    def _take(self, n: int = -1) -> bytes:
+        if n < 0:
+            n = len(self._buffer)
+        result = bytes(self._buffer[:n])
+        del self._buffer[:n]
+        return result
+
+    def at_eof(self) -> bool:
+        """True once the underlying iterator is exhausted and nothing remains."""
+        return self._error is None and self._eof and not self._buffer
 
     async def read(self, n: int = -1) -> bytes:
-        if self._cached is None:
-            self._cached = await self._resp.aread()
-        if n < 0:
-            return self._cached
-        return self._cached[:n]
+        self._raise_if_failed()
+        if n == 0:
+            return b""
+        await self._fill()
+        if n > 0:
+            return self._take(n)
+        chunks: list[bytes] = []
+        while self._buffer:
+            chunks.append(self._take())
+            await self._fill()
+        return b"".join(chunks)
 
-    async def iter_chunked(self, n: int) -> AsyncIterator[bytes]:
-        if self._cached is not None:
-            for i in range(0, len(self._cached), n):
-                yield self._cached[i : i + n]
-            return
-        async for chunk in self._resp.aiter_bytes(chunk_size=n):
+    async def readline(self) -> bytes:
+        """Read through the next LF, preserving byte delimiters and a final partial line."""
+        parts: list[bytes] = []
+        await self._fill()
+        while self._buffer:
+            end = self._buffer.find(b"\n")
+            if end >= 0:
+                parts.append(self._take(end + 1))
+                break
+            parts.append(self._take())
+            await self._fill()
+        return b"".join(parts)
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while line := await self.readline():
+            yield line
+
+    async def iter_chunked(self, n: int) -> AsyncGenerator[bytes, None]:
+        if n <= 0:
+            raise ValueError("Chunk size must be positive")
+        while chunk := await self.read(n):
             yield chunk
 
     async def iter_any(self) -> AsyncIterator[bytes]:
-        async for chunk in self.iter_chunked(8192):
-            yield chunk
+        await self._fill()
+        while self._buffer:
+            yield self._take()
+            await self._fill()
+
+    async def iter_chunks(self) -> AsyncIterator[tuple[bytes, bool]]:
+        """Yield available bytes; HTTPX does not preserve HTTP wire chunk boundaries."""
+        async for chunk in self.iter_any():
+            yield chunk, False
 
 
 class _ReplayedAiohttpResponse:
@@ -57,9 +123,12 @@ class _ReplayedAiohttpResponse:
         self.url = url
         self._httpx_resp = httpx_resp
         self.content = _ReplayedStreamReader(httpx_resp)
+        self._body: bytes | None = None
 
     async def read(self) -> bytes:
-        return await self.content.read()
+        if self._body is None:
+            self._body = await self.content.read()
+        return self._body
 
     async def text(self, encoding: str = "utf-8") -> str:
         body = await self.read()
@@ -169,7 +238,11 @@ def install_aiohttp_patch(session_provider: Callable[[], Any]) -> None:
                     req_headers["content-type"] = "application/x-www-form-urlencoded"
 
             extensions: dict[str, Any] = {"allow_redirects": allow_redirects}
-            if timeout is not None:
+            if isinstance(timeout, (float, int)) and timeout == 0:
+                # An explicit zero disables aiohttp's timer, unlike HTTPX's
+                # zero read timeout. Normalize only at this adapter boundary.
+                extensions["timeout"] = {"read": None}
+            elif timeout is not None:
                 extensions["timeout"] = timeout
 
             httpx_req = httpx.Request(

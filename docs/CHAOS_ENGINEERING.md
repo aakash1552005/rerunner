@@ -44,8 +44,12 @@ The cassette must contain the requests after a retry or fallback. A request
 that wasn't recorded still fails closed; chaos does not synthesize successful
 responses or enable network access. Each HTTPX replay transport honors
 synthetic pre-response latency separately from recorded stream chunk timing.
-If the configured HTTPX read timeout is shorter than the synthetic delay,
+If the configured read timeout is shorter than the synthetic delay,
 the transport raises `httpx.ReadTimeout` instead of returning the response.
+This also applies to explicit timeout values passed through the patched
+`requests` (scalar or connect/read pair) and `aiohttp` clients
+(the smaller enabled total or socket-read timeout; an explicit zero disables
+the aiohttp timer).
 Async replay awaits the delay, so unrelated coroutines need not block. For
 local HTTP proxy replay, the explicit synthetic delay is applied before
 response headers even when original chunk timing is disabled.
