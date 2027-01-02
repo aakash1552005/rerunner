@@ -829,6 +829,9 @@ rerunner inspect session.jsonl
 # Compare prompt and response divergences between two cassettes with drift detection
 rerunner diff session_v1.jsonl session_v2.jsonl --fail-on-drift
 
+# Browse recorded steps with side-by-side inputs, outputs and token deltas
+rerunner diff session_v1.jsonl session_v2.jsonl --tui
+
 # Verify cryptographic SHA-256 and HMAC-SHA256 integrity chains
 rerunner verify session.jsonl
 
@@ -874,6 +877,20 @@ rerunner sign session.jsonl --private-key .keys/rerunner_ed25519.key
 In a color-capable terminal, `rerunner diff` highlights added steps in green and
 removed steps in red. Redirected output stays plain; set `NO_COLOR=1` to disable
 colors in the terminal.
+
+Use `rerunner diff A.jsonl B.jsonl --tui` to compare recorded steps in a
+side-by-side view. In an interactive terminal, enter `n` (next), `p`
+(previous), or `q` (quit). The viewer stacks panels in narrow terminals.
+To start at a particular one-based step, pass `--step N`; redirected
+or non-interactive output shows just that step (the first by default).
+Long payload previews are explicitly truncated; newlines and tabs are
+retained while other non-printable characters are displayed as escapes.
+Previews can contain sensitive recorded values, including in redirected
+output. Review your cassettes before displaying or sharing the output.
+Token deltas count
+recorded usage only, so unavailable usage contributes zero. Output-only
+changes are highlighted visually without changing the existing structural
+drift definition or the behavior of `--fail-on-drift`.
 
 With `--pseudonymize`, scrub replaces recognized emails, UUIDs, US SSNs and
 Luhn-valid 16-digit card strings with deterministic synthetic values. Emails use
