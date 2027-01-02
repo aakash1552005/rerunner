@@ -55,6 +55,9 @@ Issues = "https://github.com/aakash1552005/rerunner/issues"
 Changelog = "https://github.com/aakash1552005/rerunner/releases"
 
 [project.optional-dependencies]
+crewai-tests = [
+    "crewai==1.15.56; python_version < '3.14'",
+]
 chaos = [
     "PyYAML>=6.0",
 ]

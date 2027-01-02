@@ -12,6 +12,7 @@ from rerunner.integrations.base import (
 )
 from rerunner.integrations.bedrock import mock_bedrock_converse_response, wrap_bedrock_client
 from rerunner.integrations.cohere import wrap_cohere, wrap_cohere_client
+from rerunner.integrations.crewai import crewai_trace
 from rerunner.integrations.deepseek import wrap_deepseek_client
 from rerunner.integrations.google import (
     wrap_gemini,
@@ -47,6 +48,7 @@ __all__ = [
     "RerunnerCallbackHandler",
     "RerunnerCheckpointer",
     "RerunnerMCPClient",
+    "crewai_trace",
     "get_registered_adapters",
     "mock_anthropic_batch_response",
     "mock_bedrock_converse_response",
