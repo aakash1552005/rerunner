@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.19](https://github.com/aakash1552005/rerunner/compare/v0.3.18...v0.3.19) (2027-01-02)
+
+
+### Features
+
+* **metrics:** export cassette statistics to SQLite ([#311](https://github.com/aakash1552005/rerunner/issues/311)) ([851e923](https://github.com/aakash1552005/rerunner/commit/851e92333a7d828b705dad994873714a37e3cfbb))
+
+
+### Bug Fixes
+
+* **ci:** dispatch release workflow for PyPI Trusted Publishing ([#300](https://github.com/aakash1552005/rerunner/issues/300)) ([e0c6ed5](https://github.com/aakash1552005/rerunner/commit/e0c6ed5f2660078292b13d99c6a1a48fd8f3ac35))
+* **patchers:** preserve aiohttp replay stream and timeout semantics ([#312](https://github.com/aakash1552005/rerunner/issues/312)) ([490257d](https://github.com/aakash1552005/rerunner/commit/490257df352cd0e9ae1d6f1dc76537c755872943))
+
 ## [0.3.18](https://github.com/aakash1552005/rerunner/compare/v0.3.17...v0.3.18) (2027-01-02)
 
 
