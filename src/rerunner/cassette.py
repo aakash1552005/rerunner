@@ -283,7 +283,7 @@ def _http_entry_matches(
 class Cassette:
     """Represents a recorded agent session cassette stored as append-only JSONL (.jsonl, .json),
 
-    zstandard (.zst, .cassette.zst), gzip (.gz, .jsonl.gz), or remote URIs (s3://, gs://).
+    zstandard (.zst, .cassette.zst), gzip (.gz, .jsonl.gz), or remote URIs (s3://, r2://, minio://, gs://, az://, azure://).
     """
 
     def __init__(self, path: Path | str, metadata: CassetteMetadata | None = None) -> None:

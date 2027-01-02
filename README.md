@@ -102,7 +102,7 @@ Testing production AI agents and running them in Continuous Integration (CI) cre
 * **JSON-Safe Secret Redaction**: Automatically scrubs API keys, Bearer tokens, emails, phone numbers, and SSNs while strictly preserving JSON syntax.
 * **Tamper-Evident Integrity**: SHA-256 hash chaining detects accidental line edits, with optional HMAC-SHA256 digital signing.
 * **Pytest Integration**: Seamless `@pytest.mark.rerunner` marker and `rerunner_transport` fixture.
-* **Pluggable Remote Storage**: Store cassettes locally, in compressed formats (`.jsonl.gz`, `.jsonl.zst`), or directly in AWS S3 (`s3://`), Google Cloud Storage (`gs://`), and Microsoft Azure Blob Storage (`az://`, `azure://`).
+* **Pluggable Remote Storage**: Store cassettes locally, in compressed formats (`.jsonl.gz`, `.jsonl.zst`), or directly in AWS S3 (`s3://`), Cloudflare R2 (`r2://`), MinIO (`minio://`), Google Cloud Storage (`gs://`), and Microsoft Azure Blob Storage (`az://`, `azure://`).
 * **Interactive Terminal Flight Deck**: Visually scrub and inspect multi-turn agent execution steps, tokens, and cryptographic security audits via `rerunner tui`.
 
 ---
@@ -182,13 +182,32 @@ The demo runs a 4-step support agent (HTTP `429` retry + `200` completion + `@si
 pip install rerunner
 
 # With optional extras
-pip install "rerunner[s3]"         # AWS S3 remote storage
+pip install "rerunner[s3]"         # S3, R2, MinIO remote storage
 pip install "rerunner[gcs]"        # Google Cloud Storage
 pip install "rerunner[zstd]"       # Zstandard compression (.zst)
 pip install "rerunner[all]"        # All storage & compression extras
 ```
 
 ---
+
+### S3-compatible storage: Cloudflare R2 and MinIO
+
+Install the `s3` extra and supply credentials for the intended provider via your
+environment or CI secret manager (not in cassette URIs or source code).
+
+| Provider | Cassette URI | Required configuration |
+| --- | --- | --- |
+| Cloudflare R2 | `r2://my-bucket/cassettes/run.jsonl.zst` | `RERUNNER_R2_ENDPOINT_URL` (your R2 account's S3 API endpoint, e.g. `https://<account-id>.r2.cloudflarestorage.com`), `RERUNNER_R2_ACCESS_KEY_ID`, `RERUNNER_R2_SECRET_ACCESS_KEY` |
+| MinIO | `minio://my-bucket/cassettes/run.jsonl.zst` | `RERUNNER_MINIO_ENDPOINT_URL` (e.g. `http://localhost:9000` for local development), `RERUNNER_MINIO_ACCESS_KEY_ID`, `RERUNNER_MINIO_SECRET_ACCESS_KEY` |
+
+R2 uses the `auto` region; MinIO uses `us-east-1` unless
+`RERUNNER_MINIO_REGION` is set. Both use path-style S3 addressing. Optional
+temporary credentials can include the corresponding `RERUNNER_R2_SESSION_TOKEN`
+or `RERUNNER_MINIO_SESSION_TOKEN`. Use trusted HTTPS endpoints outside local
+development. No AWS credentials or endpoint are selected as a fallback when
+a provider's configuration is absent. AWS `s3://` behavior is unchanged.
+When remote caching is enabled, R2 and MinIO cache entries are scoped to the
+configured endpoint to avoid reusing a cassette from the wrong server.
 
 ## 🛠️ Quickstart
 

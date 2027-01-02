@@ -12,12 +12,15 @@ Install `rerunner` from PyPI:
 pip install rerunner
 ```
 
-To enable cloud storage backends (AWS S3 or Google Cloud Storage):
+To enable cloud storage backends (AWS S3-compatible storage or Google Cloud Storage):
 
 ```bash
-pip install "rerunner[s3]"   # For s3:// URIs
+pip install "rerunner[s3]"   # For s3://, r2://, minio:// URIs
 pip install "rerunner[gcs]"  # For gs:// URIs
 ```
+
+For Cloudflare R2 and MinIO, configure the provider-specific endpoint and credentials
+as described in the [S3-compatible storage section](https://github.com/aakash1552005/rerunner#s3-compatible-storage-cloudflare-r2-and-minio).
 
 ---
 
