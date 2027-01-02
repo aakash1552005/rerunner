@@ -748,6 +748,49 @@ transport = CassetteTransport(
 
 ## 💻 CLI Commands
 
+Run replay-marked pytest tests automatically during development:
+
+```sh
+rerunner watch
+rerunner watch --path src --path tests --path cassettes --debounce 0.5
+rerunner watch --test-target tests/test_agent.py::test_booking
+```
+
+Start from your project's working directory. The command first runs the
+selected tests in replay mode, then polls `src/`, `tests/`, `cassettes/`
+and a locally configured cassette directory for changes. Repeat `--path`
+to replace the default watched paths, including individual files. Directory
+polling watches Python files and supported cassette extensions, skips
+common generated directories and symbolic links, and compares file metadata
+rather than reading file contents. Paths and explicit test targets must
+stay inside the project. Use narrower paths for very large trees.
+
+The watcher coalesces saves until the quiet period (`--debounce`, default
+0.5 seconds) after the most recent observed change; the polling interval
+defaults to 0.25 seconds. It runs one test process at a time and retains
+observed changes that occur while tests are running for the next run. An
+isolated change to existing conventionally named test files under `tests/`
+runs those files; other changes (including source, cassette, deletion or
+`conftest.py`) conservatively run the normal marked suite. Repeat
+`--test-target` to constrain every run to specific paths or node IDs.
+There is no guessing which cassette a test depends on.
+
+Each child runs pytest with `--rerunner-mode replay -m rerunner` and
+`RERUNNER_MODE=replay`. Only tests selected by the `rerunner` marker
+are executed; mark fixture-only tests to include them. The watch execution
+profile ignores inherited PYTEST_ADDOPTS and project addopts so options such
+as --collect-only or --setup-only cannot silently prevent test execution.
+Other pytest project settings (including testpaths) are preserved. A
+temporary JUnit report distinguishes a passing result from no selected
+tests, all skipped results (including expected failures), and invalid
+reports. Reports containing DTDs or larger than 16 MiB are invalid.
+These outcomes are reported separately with elapsed time, and watching
+continues on the next change. Press Ctrl+C to stop. Tests that write watched
+files may trigger additional runs. Polling cannot detect transient edits
+that are already reverted when sampled. This command is not a sandbox:
+pytest collection and test code are trusted local code, and unwrapped I/O
+or remote cassette backends are not prevented by replay mode.
+
 `rerunner completion <shell>` prints a tab-completion script to standard output.
 To enable completion for the current session, run the command for your shell.
 

@@ -815,6 +815,76 @@ def _watch_doctor(
 
 
 @app.command()
+def watch(
+    paths: list[Path] | None = typer.Option(
+        None, "--path", help="Local file or directory to watch (repeatable)."
+    ),
+    targets: list[str] | None = typer.Option(
+        None, "--test-target", help="Local pytest path or node ID to run (repeatable)."
+    ),
+    interval: float = typer.Option(0.25, "--interval", help="Polling interval in seconds."),
+    debounce: float = typer.Option(0.5, "--debounce", help="Quiet period in seconds."),
+) -> None:
+    """Re-run marked replay tests after saved source or cassette changes."""
+    from rerunner._watch import (
+        local_path,
+        run_replay_tests,
+        snapshot_paths,
+        test_targets,
+        validate_test_targets,
+        watch_replay,
+    )
+    from rerunner.storage import is_remote_uri
+
+    root = Path.cwd()
+    try:
+        if paths is None:
+            paths = [Path("src"), Path("tests"), Path("cassettes")]
+            cassette_dir = os.getenv("RERUNNER_CASSETTE_DIR") or config_cassette_dir()
+            if cassette_dir and not is_remote_uri(cassette_dir):
+                paths.append(Path(cassette_dir))
+        watched = list(dict.fromkeys(local_path(root, p) for p in paths))
+        explicit = validate_test_targets(root, targets or [])
+
+        def run(changed: set[Path]) -> None:
+            selected = test_targets(root, changed, explicit)
+            try:
+                selected = validate_test_targets(root, selected)
+            except ValueError as exc:
+                # A watched explicit target can be deleted or replaced by a
+                # symlink while the command is running. Wait for the next edit.
+                console.print(f"FAIL (test target): {exc}", markup=False)
+                return
+            description = ", ".join(selected) if selected else "all marked replay tests"
+            console.print(f"Running: {description}", markup=False)
+            result = run_replay_tests(root, selected)
+            if result.exit_code == 5:
+                status = "NO TESTS SELECTED"
+            elif result.exit_code != 0:
+                status = f"FAIL (exit {result.exit_code})"
+            elif result.non_skipped is None:
+                status = "FAIL (no valid test report)"
+            elif result.non_skipped == 0:
+                status = "NO NON-SKIPPED RESULTS"
+            else:
+                status = "PASS"
+            console.print(f"{status} in {result.elapsed:.2f}s", markup=False)
+
+        console.print("Watching local files (Ctrl+C to stop).")
+        watch_replay(
+            lambda: snapshot_paths(root, watched),
+            run,
+            interval=interval,
+            debounce=debounce,
+        )
+    except KeyboardInterrupt:
+        console.print("Stopped watching.")
+    except (OSError, ValueError) as exc:
+        console.print(f"Watch failed: {exc}", markup=False)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
 def doctor(
     cassette_paths: list[Path] | None = typer.Argument(
         None, help="Optional cassette files to audit for integrity and unredacted secrets."
