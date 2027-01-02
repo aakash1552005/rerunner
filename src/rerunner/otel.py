@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from rerunner.cassette_ops import decode_usage_response
+from rerunner.cassette_ops import decode_usage_response, gemini_usage, model_from_endpoint
 from rerunner.sanitizer import sanitize_string
 
 if TYPE_CHECKING:
@@ -33,6 +33,10 @@ def _detect_genai_system(url: str) -> str | None:
         return "openai"
     if host == "googleapis.com" or host.endswith(".googleapis.com"):
         return "google_genai"
+    if host == "api.groq.com":
+        return "groq"
+    if host == "openrouter.ai":
+        return "openrouter"
     return None
 
 
@@ -51,11 +55,18 @@ def _inference(
 ) -> list[dict[str, Any]]:
     """Only enrich known inference endpoints. Never infer usage from text length."""
     path = urlparse(request.url).path.rstrip("/")
-    if (provider, path) not in {
-        ("openai", "/v1/responses"),
-        ("openai", "/v1/chat/completions"),
-        ("anthropic", "/v1/messages"),
-    } or request.method.upper() != "POST":
+    gemini_model = model_from_endpoint(request.url) if provider == "google_genai" else None
+    if (
+        not gemini_model
+        and (provider, path)
+        not in {
+            ("openai", "/v1/responses"),
+            ("openai", "/v1/chat/completions"),
+            ("anthropic", "/v1/messages"),
+            ("groq", "/openai/v1/chat/completions"),
+            ("openrouter", "/api/v1/chat/completions"),
+        }
+    ) or request.method.upper() != "POST":
         return []
     attributes = [_text("gen_ai.provider.name", provider), _text("gen_ai.operation.name", "chat")]
     if provider == "openai":
@@ -65,6 +76,8 @@ def _inference(
         model = json.loads(request.body).get("model")
     except (ValueError, AttributeError, RecursionError):
         model = None
+    if gemini_model:
+        model = gemini_model
     if isinstance(model, str) and model.strip():
         attributes.append(_text("gen_ai.request.model", model.strip()))
     if (
@@ -77,9 +90,24 @@ def _inference(
         data = decode_usage_response(response.body)
     except (ValueError, RecursionError):
         return attributes
-    model = data.get("model")
+    if data.get("error") is not None:
+        return attributes
+    model = data.get("modelVersion" if gemini_model else "model")
     if isinstance(model, str) and model.strip():
         attributes.append(_text("gen_ai.response.model", model.strip()))
+    if gemini_model:
+        try:
+            normalized = gemini_usage(data)
+        except ValueError:
+            return attributes
+        if normalized is not None:
+            for direction, field in (("input", "prompt"), ("output", "completion")):
+                n = normalized[field]
+                if n is not None:
+                    attributes.append(
+                        {"key": f"gen_ai.usage.{direction}_tokens", "value": {"intValue": str(n)}}
+                    )
+        return attributes
     usage = data.get("usage")
     if not isinstance(usage, dict):
         return attributes

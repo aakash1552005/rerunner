@@ -906,8 +906,24 @@ command instead of printing partial totals.
 The JSON report keeps the single-file model totals in `models` and adds
 `provider_models` for endpoint and model breakdowns. Unrecognized endpoints
 share the `unknown` label. Costs use the existing model pricing estimates.
-Latency percentiles use individual calls across all files. CSV keeps its
-model rows and total row.
+Latency percentiles use individual positive recorded chunk-delay sums across
+all files. CSV keeps its model rows and total row. Both `stats` and `cost`
+estimate HTTP time saved using a positive recorded chunk-delay sum when
+available, otherwise the same 1.8-second fallback; this is not a measured
+end-to-end runtime. Tool durations are separate and excluded from that HTTP
+estimate. Models with missing usage still count as calls. `estimated_tokens_saved`
+remains a text-length heuristic, not the observed `total_tokens`.
+
+Gemini terminal SSE does not require a `[DONE]` sentinel: every observed
+candidate must finish and valid cumulative `usageMetadata` including the
+reported total must arrive at or after that point. Counters cannot decrease
+or be erased by a terminal snapshot. Incomplete/failed streams do not contribute usage. Gemini
+input includes tool-prompt tokens; output includes thought tokens, and cached
+content is a subset of prompt tokens rather than extra input. Cost uses the
+existing reference-rate estimate with cache tokens counted once, not a provider
+invoice. The recorded `totalTokenCount` is kept separately. For known Gemini
+and Bedrock POST inference routes the model ID can also come from the URL path,
+including unsuccessful responses without a model field.
 
 - `mcp_steps` counts tools marked `mcp:` within `tool_steps`.
 - Chat Completions streams need a single final usage chunk and `[DONE]` to
@@ -927,9 +943,10 @@ spans marked `rerunner.timing=unknown` and contribute no latency samples.
 This includes simulated MCP results and opaque LlamaIndex recordings.
 The session span bounds the recorded events. It does not measure total runtime.
 
-For OpenAI Chat Completions, Responses (including complete terminal SSE events)
-and Anthropic Messages JSON, available model and usage attributes come from
-the recording. Missing or invalid usage is never estimated. Recorded cache
+For OpenAI Chat Completions, Responses (including complete terminal SSE events),
+Anthropic Messages JSON, Gemini generate-content routes, and the exact Groq
+and OpenRouter chat-completion routes, available model and usage attributes
+come from the recording. Missing or invalid usage is never estimated. Recorded cache
 tokens are included once.
 
 After the session ends, use a trusted collector explicitly:

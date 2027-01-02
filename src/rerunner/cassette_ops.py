@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from rerunner.cassette import Cassette
 from rerunner.integrity import compute_entry_hash, verify_cassette_integrity
 from rerunner.models import CassetteEntry
@@ -48,11 +50,82 @@ MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
 DEFAULT_INPUT_OUTPUT_PRICING_USD = (2.50, 10.00)
 
 
+def model_from_endpoint(url: str) -> str | None:
+    """Recognize model IDs only in known public inference endpoint shapes."""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return None
+    if host == "generativelanguage.googleapis.com":
+        match = re.fullmatch(
+            r"/v1(?:beta)?/models/([A-Za-z0-9][A-Za-z0-9._-]{0,127}):(?:streamGenerateContent|generateContent)",
+            parsed.path,
+        )
+    elif host and re.fullmatch(r"bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?", host):
+        match = re.fullmatch(
+            r"/model/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/(?:invoke|invoke-with-response-stream|converse|converse-stream)",
+            parsed.path,
+        )
+    else:
+        return None
+    return match.group(1) if match else None
+
+
+def gemini_usage(data: dict[str, Any]) -> dict[str, int | None] | None:
+    """Normalize observed Gemini usage; cached content is a subset of prompt tokens."""
+    if "usageMetadata" not in data:
+        return None
+    if "usage" in data or data.get("error") is not None:
+        raise ValueError("Conflicting or failed Gemini usage")
+    usage = data["usageMetadata"]
+    if not isinstance(usage, dict):
+        raise ValueError("Invalid Gemini usage")
+
+    def count(name: str) -> int | None:
+        if name not in usage:
+            return None
+        value = usage[name]
+        if type(value) is not int or not 0 <= value < 2**63:
+            raise ValueError("Invalid Gemini token count")
+        return int(value)
+
+    prompt = count("promptTokenCount")
+    tool = count("toolUsePromptTokenCount")
+    candidates = count("candidatesTokenCount")
+    thoughts = count("thoughtsTokenCount")
+    cached = count("cachedContentTokenCount")
+    total = count("totalTokenCount")
+    incoming = prompt + (tool or 0) if prompt is not None else None
+    outgoing = candidates + (thoughts or 0) if candidates is not None else None
+    known = (prompt or 0) + (tool or 0) + (candidates or 0) + (thoughts or 0)
+    if cached is not None and (
+        (prompt is not None and cached > prompt) or (total is not None and cached > total)
+    ):
+        raise ValueError("Invalid Gemini cache count")
+    if known >= 2**63 or (
+        total is not None
+        and (known > total or (incoming is not None and outgoing is not None and known != total))
+    ):
+        raise ValueError("Inconsistent Gemini token total")
+    return {
+        "prompt": incoming,
+        "completion": outgoing,
+        "total": total,
+        "cache_creation_input_tokens": None,
+        "cache_read_input_tokens": cached,
+        "reasoning": thoughts,
+    }
+
+
 def decode_usage_response(body: str) -> dict[str, Any]:
     """Decode JSON or a terminal SSE event with unambiguous usage.
 
     Responses API uses completed/incomplete events. Chat Completions needs
-    one final usage chunk followed by [DONE]. Never sum cumulative chunks.
+    one final usage chunk followed by [DONE]. Gemini requires every observed
+    candidate to finish, with usage at or after that evidence. Never sum chunks.
     """
     try:
         data = json.loads(body)
@@ -65,6 +138,13 @@ def decode_usage_response(body: str) -> dict[str, Any]:
 
     terminal: dict[str, Any] | None = None
     chat_usage = False
+    gemini = False
+    non_gemini = False
+    gemini_seen: set[int] = set()
+    gemini_finished: set[int] = set()
+    gemini_terminal: dict[str, Any] | None = None
+    gemini_model: str | None = None
+    gemini_counts: dict[str, int] = {}
     done = False
     event_name = ""
     lines: list[str] = []
@@ -79,6 +159,8 @@ def decode_usage_response(body: str) -> dict[str, Any]:
                 if done:
                     raise ValueError("Unexpected event after [DONE]")
                 if raw == "[DONE]":
+                    if gemini:
+                        raise ValueError("Unexpected Gemini sentinel")
                     done = True
                 else:
                     event = json.loads(raw)
@@ -87,13 +169,105 @@ def decode_usage_response(body: str) -> dict[str, Any]:
                     kind = event.get("type")
                     if event_name and event_name != kind:
                         raise ValueError("Conflicting SSE event type")
-                    if kind in ("response.completed", "response.incomplete"):
+                    if event.get("error") is not None or kind in ("response.failed", "error"):
+                        raise ValueError("Failed SSE response")
+                    if any(key in event for key in ("modelVersion", "candidates", "usageMetadata")):
+                        if non_gemini or "object" in event or "type" in event or "usage" in event:
+                            raise ValueError("Mixed SSE formats")
+                        gemini = True
+                        if "modelVersion" in event:
+                            model = event["modelVersion"]
+                            if (
+                                not isinstance(model, str)
+                                or not model.strip()
+                                or (gemini_model is not None and model != gemini_model)
+                            ):
+                                raise ValueError("Invalid or conflicting Gemini model")
+                            gemini_model = model
+                        if "candidates" in event:
+                            candidates = event["candidates"]
+                            if not isinstance(candidates, list):
+                                raise ValueError("Invalid Gemini candidates")
+                            frame_indexes: set[int] = set()
+                            for candidate in candidates:
+                                if not isinstance(candidate, dict):
+                                    raise ValueError("Invalid Gemini candidate")
+                                index = candidate.get("index", 0 if len(candidates) == 1 else None)
+                                if (
+                                    type(index) is not int
+                                    or index < 0
+                                    or index in frame_indexes
+                                    or index in gemini_finished
+                                ):
+                                    raise ValueError("Invalid or repeated Gemini candidate")
+                                frame_indexes.add(index)
+                                gemini_seen.add(index)
+                                if "finishReason" in candidate:
+                                    reason = candidate["finishReason"]
+                                    if not isinstance(reason, str) or not reason.strip():
+                                        raise ValueError("Invalid Gemini finish reason")
+                                    if reason == "FINISH_REASON_UNSPECIFIED":
+                                        continue
+                                    if reason not in {
+                                        "STOP",
+                                        "MAX_TOKENS",
+                                        "SAFETY",
+                                        "RECITATION",
+                                        "LANGUAGE",
+                                        "OTHER",
+                                        "BLOCKLIST",
+                                        "PROHIBITED_CONTENT",
+                                        "SPII",
+                                        "MALFORMED_FUNCTION_CALL",
+                                        "IMAGE_SAFETY",
+                                        "UNEXPECTED_TOOL_CALL",
+                                        "TOO_MANY_TOOL_CALLS",
+                                        "MISSING_THOUGHT_SIGNATURE",
+                                        "IMAGE_PROHIBITED_CONTENT",
+                                        "NO_IMAGE",
+                                        "IMAGE_RECITATION",
+                                    }:
+                                        raise ValueError("Unknown Gemini finish reason")
+                                    gemini_finished.add(index)
+                            # Candidate evidence after prior terminal usage requires fresh usage.
+                            if candidates:
+                                gemini_terminal = None
+                        if "usageMetadata" in event:
+                            gemini_usage(event)
+                            counts = {
+                                key: event["usageMetadata"][key]
+                                for key in (
+                                    "promptTokenCount",
+                                    "toolUsePromptTokenCount",
+                                    "candidatesTokenCount",
+                                    "thoughtsTokenCount",
+                                    "cachedContentTokenCount",
+                                    "totalTokenCount",
+                                )
+                                if key in event["usageMetadata"]
+                            }
+                            if any(
+                                value < gemini_counts.get(key, 0) for key, value in counts.items()
+                            ):
+                                raise ValueError("Decreasing cumulative Gemini usage")
+                            gemini_counts.update(counts)
+                            if gemini_seen and gemini_seen == gemini_finished:
+                                # A later terminal snapshot must not erase previously
+                                # observed counters or invent a missing total.
+                                if (
+                                    "totalTokenCount" not in counts
+                                    or not gemini_counts.keys() <= counts.keys()
+                                ):
+                                    raise ValueError("Incomplete cumulative Gemini usage")
+                                gemini_terminal = {"usageMetadata": event["usageMetadata"]}
+                    elif gemini:
+                        raise ValueError("Unexpected Gemini SSE event")
+                    elif kind in ("response.completed", "response.incomplete"):
+                        non_gemini = True
                         response = event.get("response")
                         if not isinstance(response, dict) or terminal is not None:
                             raise ValueError("Invalid or ambiguous terminal response")
                         terminal = response
-                    elif kind in ("response.failed", "error") or event.get("error") is not None:
-                        raise ValueError("Failed SSE response")
                     elif terminal is not None:
                         raise ValueError("Unexpected event after terminal response")
                     elif (
@@ -104,14 +278,25 @@ def decode_usage_response(body: str) -> dict[str, Any]:
                             raise ValueError("Invalid chat usage")
                         terminal = event
                         chat_usage = True
+                        non_gemini = True
+                    else:
+                        non_gemini = True
             lines = []
             event_name = ""
+    if gemini:
+        if lines or gemini_terminal is None or gemini_seen != gemini_finished:
+            raise ValueError("Missing complete Gemini terminal usage")
+        if gemini_model is not None:
+            gemini_terminal["modelVersion"] = gemini_model
+        return gemini_terminal
     if lines or terminal is None or (chat_usage and not done):
         raise ValueError("Missing complete terminal SSE response")
     return terminal
 
 
-def extract_model_from_bodies(req_body: str, resp_body: str) -> str | None:
+def extract_model_from_bodies(
+    req_body: str, resp_body: str, request_url: str = "", request_method: str = ""
+) -> str | None:
     """Extract model identifier from recorded HTTP response or request JSON payloads."""
     for raw in (resp_body, req_body):
         if not raw:
@@ -124,7 +309,7 @@ def extract_model_from_bodies(req_body: str, resp_body: str) -> str | None:
             model = data.get("model") or data.get("modelVersion")
             if isinstance(model, str) and model.strip():
                 return model.strip()
-    return None
+    return model_from_endpoint(request_url) if request_method.upper() == "POST" else None
 
 
 def resolve_model_pricing(
@@ -202,6 +387,11 @@ def extract_detailed_tokens_from_body(body_str: str) -> dict[str, int]:
     try:
         data = decode_usage_response(body_str)
         if isinstance(data, dict):
+            if data.get("error") is not None:
+                return result
+            normalized = gemini_usage(data)
+            if normalized is not None:
+                return {key: value if value is not None else 0 for key, value in normalized.items()}
             usage = data.get("usage")
             if isinstance(usage, dict):
                 prompt = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
@@ -231,9 +421,58 @@ def extract_detailed_tokens_from_body(body_str: str) -> dict[str, int]:
                 )
                 result["reasoning"] = int(reasoning) if isinstance(reasoning, (int, float)) else 0
                 result["total"] = int(total)
-    except (json.JSONDecodeError, TypeError, ValueError, KeyError):
+    except (json.JSONDecodeError, TypeError, ValueError, KeyError, OverflowError, RecursionError):
         pass
     return result
+
+
+def recorded_http_metrics(entry: CassetteEntry) -> tuple[str, dict[str, int], float]:
+    """Extract recorded call usage and estimated cost consistently for reporting."""
+    response = entry.response
+    request = entry.request
+    body = response.body if response is not None else ""
+    model = (
+        extract_model_from_bodies(
+            request.body if request else "",
+            body,
+            request.url if request else "",
+            request.method if request else "",
+        )
+        or "unknown"
+    )
+    usage = extract_detailed_tokens_from_body(
+        body
+        if response
+        and not response.is_base64
+        and not response.terminal_stream_fault
+        and 200 <= response.status_code < 300
+        else ""
+    )
+    prompt = usage["prompt"]
+    # Gemini cache hits are already included in promptTokenCount. The inherited
+    # estimate accepts separately billed cache counts; remove the subset first.
+    try:
+        gemini = gemini_usage(decode_usage_response(body))
+    except (ValueError, TypeError, RecursionError):
+        gemini = None
+    if gemini is not None:
+        prompt = max(0, prompt - usage["cache_read_input_tokens"])
+    cost = estimate_entry_cost_usd(
+        prompt,
+        usage["completion"],
+        usage["total"],
+        model=model,
+        cache_creation_input_tokens=usage["cache_creation_input_tokens"],
+        cache_read_input_tokens=usage["cache_read_input_tokens"],
+    )
+    return model, usage, cost
+
+
+def estimated_http_latency_seconds(entry: CassetteEntry) -> float:
+    """Use observed positive chunk delay sum, otherwise the shared HTTP estimate."""
+    delays = entry.response.chunk_delays_ms if entry.response else []
+    measured = sum(delays)
+    return measured / 1000 if measured > 0 else DEFAULT_LIVE_CALL_LATENCY_SECONDS
 
 
 def extract_tokens_from_body(body_str: str) -> int | None:
