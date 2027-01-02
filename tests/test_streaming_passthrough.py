@@ -194,7 +194,18 @@ def test_streaming_drop_mid_stream_partial_flag(tmp_path: Path) -> None:
         list(resp.iter_lines())
 
     assert len(transport_partial.cassette.entries) == 1
-    assert len(transport_partial.cassette.entries[0].response.chunks) == 1  # type: ignore[union-attr]
+    recorded = transport_partial.cassette.entries[0].response
+    assert recorded is not None
+    assert len(recorded.chunks) == 1
+    assert recorded.terminal_stream_fault == "connection_drop"
+    with (
+        httpx.Client(transport=CassetteTransport(cassette_partial, mode="replay")) as client,
+        client.stream("GET", "https://api.example.com/stream") as response,
+    ):
+        chunks = response.iter_bytes()
+        assert next(chunks) == b"data: chunk1\n\n"
+        with pytest.raises(httpx.RemoteProtocolError):
+            next(chunks)
 
 
 def test_early_break_does_not_record_truncated_stream(tmp_path: Path) -> None:
@@ -227,3 +238,41 @@ def test_early_break_does_not_record_truncated_stream(tmp_path: Path) -> None:
 
     # Truncated response should not be recorded as a valid entry
     assert len(transport.cassette.entries) == 0
+
+
+@pytest.mark.asyncio
+async def test_async_failed_stream_replays_connection_drop(tmp_path: Path) -> None:
+    class FailingStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"data: first\n\n"
+            raise httpx.ReadTimeout("upstream timeout")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=FailingStream()
+        )
+
+    path = tmp_path / "async-drop.jsonl"
+    transport = AsyncCassetteTransport(
+        path,
+        mode="record",
+        real_transport=httpx.MockTransport(handler),
+        record_partial_streams=True,
+    )
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        client.stream("GET", "https://api.example.com/stream") as response,
+    ):
+        chunks = response.aiter_bytes()
+        assert await anext(chunks) == b"data: first\n\n"
+        with pytest.raises(httpx.ReadTimeout):
+            await anext(chunks)
+    assert transport.cassette.entries[0].response.terminal_stream_fault == "connection_drop"
+    async with (
+        httpx.AsyncClient(transport=AsyncCassetteTransport(path, mode="replay")) as client,
+        client.stream("GET", "https://api.example.com/stream") as response,
+    ):
+        chunks = response.aiter_bytes()
+        assert await anext(chunks) == b"data: first\n\n"
+        with pytest.raises(httpx.RemoteProtocolError):
+            await anext(chunks)

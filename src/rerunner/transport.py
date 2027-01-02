@@ -174,6 +174,9 @@ class _RecordingSyncByteStream(httpx.SyncByteStream):
             chunks=cleaned_chunks,
             chunk_delays_ms=self.chunk_delays_ms,
             is_streaming=True,
+            terminal_stream_fault="connection_drop"
+            if self._had_exception and any(cleaned_chunks)
+            else None,
             http_version=self.real_response.extensions.get("http_version", b"HTTP/1.1").decode(
                 "ascii", errors="ignore"
             ),
