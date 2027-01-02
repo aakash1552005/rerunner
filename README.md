@@ -171,6 +171,11 @@ The demo runs a 4-step support agent (HTTP `429` retry + `200` completion + `@si
 ## 🔍 Scope & Limitations
 
 * **Transport Layer**: Rerunner intercepts `httpx.BaseTransport` and `httpx.AsyncBaseTransport`. This covers the official Python SDKs for Anthropic Claude, OpenAI, and Google GenAI.
+The patched `aiohttp` response supports lazy streaming byte reads, async line iteration,
+`readline()`, `iter_chunked()`, and `iter_any()`. These methods consume one shared
+stream. `iter_chunks()` returns decoded bytes with a false HTTP-chunk-boundary
+flag because HTTPX does not expose the original wire boundaries.
+
 * **Other HTTP Libraries**: SDKs that rely exclusively on standard library `urllib`, `requests`, or raw gRPC (such as AWS Bedrock via `boto3` or Vertex AI gRPC channels) require configuring custom HTTPX client wrappers or transport bridges.
 
 ---
