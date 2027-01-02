@@ -1,6 +1,6 @@
 {
   "name": "rerunner",
-  "version": "0.3.17",
+  "version": "0.3.18",
   "description": "Deterministic flight recorder, replay engine, and CI test runner for AI agents.",
   "author": {
     "name": "AAKASH S S",

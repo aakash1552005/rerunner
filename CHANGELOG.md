@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.3.18](https://github.com/aakash1552005/rerunner/compare/v0.3.17...v0.3.18) (2027-01-02)
+
+
+### Features
+
+* **chaos:** deterministic offline fault injection for agent resilience ([#292](https://github.com/aakash1552005/rerunner/issues/292)) ([0afbfd8](https://github.com/aakash1552005/rerunner/commit/0afbfd8a29eab7f48f3940aa274de289bdf387b0))
+* **cli:** add replay-test watch mode ([#298](https://github.com/aakash1552005/rerunner/issues/298)) ([ea9f17e](https://github.com/aakash1552005/rerunner/commit/ea9f17e9e108f4662a127f5b8fb4bcf58ecd9fdf))
+* **integrations:** record and replay OpenAI Agents SDK workflows ([#289](https://github.com/aakash1552005/rerunner/issues/289)) ([76a641e](https://github.com/aakash1552005/rerunner/commit/76a641e5314660b77af9ec9435178de1ec1d2da5))
+* **integrations:** record and replay scoped PydanticAI OpenAI Chat runs ([#299](https://github.com/aakash1552005/rerunner/issues/299)) ([4295f05](https://github.com/aakash1552005/rerunner/commit/4295f059d35ae356b3b8ccfdea2342cfedeaee0e))
+* **proxy:** add --allow-host and --deny-host filtering to rerunner serve ([#261](https://github.com/aakash1552005/rerunner/issues/261)) ([419d622](https://github.com/aakash1552005/rerunner/commit/419d6227eb08ac4ed527e0d3747fc03eb5eb49f3))
+
+
+### Bug Fixes
+
+* **cli:** filter cassettes by model identifier instead of prompt text ([#286](https://github.com/aakash1552005/rerunner/issues/286)) ([eba4b37](https://github.com/aakash1552005/rerunner/commit/eba4b375ec652aca3a1d30428003ec006486b948))
+* **examples:** back off on HTTP 503 during chaos replay ([#284](https://github.com/aakash1552005/rerunner/issues/284)) ([434b652](https://github.com/aakash1552005/rerunner/commit/434b6527ec87ef80a9c59ab0c46853f52ef41e97))
+* **examples:** isolate offline OpenAI quickstart from proxy settings ([#272](https://github.com/aakash1552005/rerunner/issues/272)) ([211a938](https://github.com/aakash1552005/rerunner/commit/211a9385a4778544289fbc6c2b8b90fac3cc54e9))
+* **pytest:** merge compressed worker cassette shards on session finish ([#287](https://github.com/aakash1552005/rerunner/issues/287)) ([21808d2](https://github.com/aakash1552005/rerunner/commit/21808d2591ab306baf761421c1381ef439346b08))
+* **setup:** validate Codex TOML before updating MCP config ([#288](https://github.com/aakash1552005/rerunner/issues/288)) ([d9b387f](https://github.com/aakash1552005/rerunner/commit/d9b387f206a52f8c885a4a7c833de1207c28fc44))
+
+
+### Documentation
+
+* **cli:** show how to enable shell completion ([#285](https://github.com/aakash1552005/rerunner/issues/285)) ([2e68f43](https://github.com/aakash1552005/rerunner/commit/2e68f43354fb91331248f4ed0e6188279a3cb68d))
+* **rfc:** propose deterministic realtime WebSocket replay ([#294](https://github.com/aakash1552005/rerunner/issues/294)) ([b9cc1cf](https://github.com/aakash1552005/rerunner/commit/b9cc1cf4ed408c8fe0cff5b0d07dfc227b5be369))
+
 ## [0.3.17](https://github.com/aakash1552005/rerunner/compare/v0.3.16...v0.3.17) (2026-12-26)
 
 
